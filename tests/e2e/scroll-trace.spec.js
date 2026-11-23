@@ -251,15 +251,20 @@ test('a resize snapshot does not queue behind a parked reader', async ({ page })
   await startScrollTrace(page, { parkAt: 0.5 })
   await expect.poll(() => page.locator('#to-bottom').textContent(), { timeout: 12_000 }).toMatch(/↓ (\d+) new/)
   const before = Number(/↓ (\d+) new/.exec(await page.locator('#to-bottom').textContent())?.[1])
+  const initial = await page.evaluate(() => ({ cols: window.afield.state.cols, rows: window.afield.state.rows }))
+  expect(initial).not.toEqual({ cols: 50, rows: 30 })   // the preset must be a real change
 
   await page.getByRole('button', { name: 'menu' }).tap()
-  await page.getByRole('button', { name: '50×30' }).tap()   // any preset but the current grid
+  await page.getByRole('button', { name: '50×30' }).tap()
   await page.locator('[data-act="close"]').tap()
-  await page.waitForTimeout(1500)
+  // The resize waits for the stream to go quiet (a line every 100ms). Poll both
+  // dimensions so a fit that coincidentally matches one cannot stand in for the
+  // preset landing; the server acks the resize with the snapshot checked below.
+  await expect.poll(() => page.evaluate(() => [window.afield.state.cols, window.afield.state.rows]), { timeout: 10_000 }).toEqual([50, 30])
+  await page.waitForTimeout(1500)              // the answering snapshot, and fake-pi's redraw behind it
 
   const after = Number(/↓ (\d+) new/.exec(await page.locator('#to-bottom').textContent())?.[1] ?? '0')
   expect(after).toBeLessThan(before + 100)     // a snapshot is ~600 "lines" if queued
-  expect(await page.evaluate(() => window.afield.state.cols)).toBe(50)
   await stopScrollTrace(page)
 })
 

@@ -85,6 +85,18 @@ html, body {
   line-height: 1.2;
 }
 
+/* The classic-scrollbar gutter: the inner div fills the scrollport, so the
+   width difference is the scrollbar's (0 when overlay). Read fractionally. */
+#scroll-probe {
+  position: fixed;
+  visibility: hidden;
+  width: 100px;
+  height: 100px;
+  overflow-y: scroll;
+  pointer-events: none;
+}
+#scroll-probe > div { height: 200px; }
+
 /* Sized from visualViewport in JS — never height:100%, which is the layout
    viewport and hides the bottom of the screen behind the keyboard. The side
    insets come from JS too, not env(): Chrome on Android reports a side cutout
@@ -150,7 +162,11 @@ html, body {
 /* The wterm mount. It owns vertical scroll, so scrollback gets native momentum
    scrolling and selection handles. */
 #screen {
-  overflow-y: auto;
+  /* scroll, not auto: a classic desktop scrollbar takes layout space inside
+     the width JS sets. Reserving it even with nothing to scroll keeps the
+     column count independent of whether scrollback has arrived yet. Overlay
+     scrollbars reserve nothing. */
+  overflow-y: scroll;
   overflow-x: hidden;
   display: flex;
   flex-direction: column;

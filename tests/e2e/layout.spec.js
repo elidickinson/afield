@@ -128,11 +128,14 @@ test('rotating to landscape refits the grid — that is the whole point of lands
 test('rotating with the keyboard up fits the grid to the new width', async ({ page }) => {
   const cols = () => page.evaluate(() => window.afield.state.wanted.cols)
   await ready(page)
-  const cellWidth = await page.evaluate(() => window.afield.state.cell.width)
+  const { cellWidth, padX } = await page.evaluate(() => {
+    const s = getComputedStyle(document.getElementById('screen'))
+    return { cellWidth: window.afield.state.cell.width, padX: parseFloat(s.paddingLeft) + parseFloat(s.paddingRight) }
+  })
   await fakeViewport(page, 'visualViewport.resize', { inner: [402, 714], visual: [402, 408] })
   // Past the settle, as on the phone: the keyboard was up well before the turn.
   await page.waitForTimeout(300)
-  await expect.poll(cols).toBe(Math.floor(402 / cellWidth))
+  await expect.poll(cols).toBe(Math.floor((402 - padX) / cellWidth))
 
   // Recorded in a Safari tab on an iPhone 17 Pro: the visual viewport keeps its
   // portrait width for most of half a second after the window has turned.
@@ -143,7 +146,7 @@ test('rotating with the keyboard up fits the grid to the new width', async ({ pa
   await fakeViewport(page, 'visualViewport.resize', { visual: [874, 82] })
 
   // 874 less 62 a side.
-  await expect.poll(cols).toBe(Math.floor(750 / cellWidth))
+  await expect.poll(cols).toBe(Math.floor((750 - padX) / cellWidth))
 })
 
 // Chrome on Android after a reload: the page is short and the viewport still
@@ -255,14 +258,17 @@ test('a window shortened at the same width refits the grid and keeps the key bar
 test('in Android landscape the app spans the width Chrome kept clear of the cutout', async ({ page }) => {
   const cols = () => page.evaluate(() => window.afield.state.wanted.cols)
   await ready(page)
-  const cellWidth = await page.evaluate(() => window.afield.state.cell.width)
+  const { cellWidth, padX } = await page.evaluate(() => {
+    const s = getComputedStyle(document.getElementById('screen'))
+    return { cellWidth: window.afield.state.cell.width, padX: parseFloat(s.paddingLeft) + parseFloat(s.paddingRight) }
+  })
   // Recorded on a Pixel 9: Chrome stops the page short of the camera cutout,
   // 869 of the screen's 924 px, and still reports the cutout as an inset.
   await fakeViewport(page, 'orientationchange',
     { inner: [869, 303], visual: [869, 303], screenWidth: 924, insets: { right: 55, bottom: 24 } })
   await page.setViewportSize({ width: 869, height: 303 })
 
-  await expect.poll(cols).toBe(Math.floor(869 / cellWidth))
+  await expect.poll(cols).toBe(Math.floor((869 - padX) / cellWidth))
   await expect.poll(async () => (await page.locator('#bar').boundingBox()).width).toBe(869)
 })
 
@@ -426,4 +432,45 @@ test('Fit refits rather than throwing the click event at the layout', async ({ p
   // directly made that the layout and threw on l.terminal.
   await expect(page.locator('#diag-overlay')).toBeHidden()
   await expect.poll(() => page.evaluate(() => window.afield.state.rows)).toBeGreaterThan(30)
+})
+
+test('a classic scrollbar is reserved so the last column fits, before and after scrollback', async ({ page }) => {
+  // Force space-taking scrollbars (WebKit honours custom scrollbar styling even
+  // under mobile emulation) into the served head, so the first fit sees them --
+  // the desktop condition that clipped the last column when the grid was sized
+  // from innerWidth alone.
+  await page.route(u => new URL(u).pathname === '/', async route => {
+    const res = await route.fetch()
+    const body = (await res.text()).replace('</head>', '<style>::-webkit-scrollbar { width: 15px; }</style></head>')
+    await route.fulfill({ response: res, body })
+  })
+  await ready(page)
+  const fit = () => page.evaluate(() => {
+    const screen = document.getElementById('screen')
+    const { state } = window.afield
+    const cs = getComputedStyle(screen)
+    const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight)
+    const gutter = screen.offsetWidth - screen.clientWidth
+    return {
+      gutter,
+      padX,
+      cols: state.cols,
+      expected: Math.floor((window.innerWidth - gutter - padX) / state.cell.width),
+      // The fractional content box must hold the whole grid: paint containment
+      // can clip the last cell without growing scrollWidth.
+      contentWidth: screen.getBoundingClientRect().width - gutter - padX,
+      needed: state.cols * state.cell.width,
+      viewportOverflow: document.getElementById('viewport').scrollWidth - document.getElementById('viewport').clientWidth,
+    }
+  })
+  const before = await fit()
+  expect(before.gutter).toBe(15)
+  expect(before.padX).toBe(4)                  // 2px of breathing room a side
+  expect(before.cols).toBe(before.expected)
+  expect(before.contentWidth).toBeGreaterThanOrEqual(before.needed - 1)
+  expect(before.viewportOverflow).toBeLessThanOrEqual(0)   // a normal fit never pans
+  await fillScrollback(page)
+  const after = await fit()
+  expect(after.cols).toBe(before.cols)
+  expect(after.contentWidth).toBeGreaterThanOrEqual(after.needed - 1)
 })

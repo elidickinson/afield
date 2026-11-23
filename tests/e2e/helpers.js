@@ -104,8 +104,10 @@ export const test = base.extend({
 })
 
 const serve = async ({ port, signIn, scrollback, store }) => {
+  // A small pinned pool: the pool-full tests fill it in five starts and never
+  // depend on the product's default cap.
   const proc = spawn('node',
-    ['server/cli.js', '--port', String(port), ...(signIn ? [] : ['--no-sign-in']), ...(scrollback ? ['--scrollback', String(scrollback)] : []), '--', 'tests/fixtures/fake-pi.js'],
+    ['server/cli.js', '--port', String(port), '--cap', '6', ...(signIn ? [] : ['--no-sign-in']), ...(scrollback ? ['--scrollback', String(scrollback)] : []), '--', 'tests/fixtures/fake-pi.js'],
     {
       stdio: ['ignore', 'pipe', 'inherit'],
       env: {

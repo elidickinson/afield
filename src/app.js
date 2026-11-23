@@ -387,11 +387,31 @@ function applyLayout() {
   return l
 }
 
+// Breathing room so the grid is not flush against the screen edges; reserved
+// in the fit and added to the scroller width, like the gutter.
+const SIDE_PAD = 2
+
+// The classic-scrollbar gutter; 0 for overlay scrollbars. Fractional rects:
+// the integer offsetWidth/clientWidth pair rounds the gutter and clips a
+// sliver of the last column at fractional page zoom.
+const scrollbarGutter = () => {
+  const probe = document.getElementById('scroll-probe')
+  return probe.getBoundingClientRect().width - probe.firstElementChild.getBoundingClientRect().width
+}
+
 /**
  * The wterm element is the one scroller: scrollback above, live grid below, and
  * any part of a grid taller than the box reachable by the same gesture.
  */
 function sizeScreen() {
+  // The gutter and side padding ride inside the scroller's width; the grid
+  // gets the rest.
+  const naturalW = state.cols * state.cell.width + scrollbarGutter() + 2 * SIDE_PAD
+  // Widths before the height read: a preset that just overflowed can give
+  // #viewport a classic horizontal scrollbar, and the rows must see it.
+  screen.style.paddingInline = `${SIDE_PAD}px`
+  screen.style.width = `${naturalW}px`
+  stage.style.width = `${naturalW}px`
   const boxH = viewport.clientHeight
   if (boxH === 0) return
 
@@ -400,15 +420,12 @@ function sizeScreen() {
   // with pi's input box pushed out of sight underneath.
   const fromBottom = screen.scrollHeight - screen.scrollTop - screen.clientHeight
 
-  const naturalW = state.cols * state.cell.width
   // A whole number of rows. wterm scrolls to the bottom by flooring to a row
   // boundary, so a box that is not a multiple of the row height leaves it parked
   // short of the end — and once that remainder exceeds its own 5px tolerance it
   // stops following output at all. The leftover is under a row of background.
   const rows = Math.floor(boxH / state.cell.height)
-  screen.style.width = `${naturalW}px`
   screen.style.height = `${rows * state.cell.height}px`
-  stage.style.width = `${naturalW}px`
   stage.style.height = `${boxH}px`
 
   screen.scrollTop = screen.scrollHeight - screen.clientHeight - Math.max(0, fromBottom)
@@ -551,7 +568,7 @@ function fitGrid(l = deriveLayout(readViewport())) {
   // A fit requested without valid geometry waits for a valid, unpanned settle.
   if (!l) { fitted = null; return }
   fitted = { width: l.terminal.width, height: l.stableHeight }
-  const { cols, rows } = gridFor(l.terminal.width, l.stableHeight, state.cell)
+  const { cols, rows } = gridFor(l.terminal.width - scrollbarGutter() - 2 * SIDE_PAD, l.stableHeight, state.cell)
   setGrid(cols, rows)
 }
 
