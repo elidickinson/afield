@@ -88,6 +88,7 @@ test('a zoomed scroller keeps the reader parked just the same', async ({ page })
   // Zoom changes the font and grid before scrolling begins; the same
   // park-and-hold behavior must work with the new row geometry.
   await page.getByRole('button', { name: 'menu' }).tap()
+  await page.locator('#advanced summary').tap()
   await page.locator('[data-act="zoom-out"]').tap()   // 100% -> 80%
   await page.locator('[data-act="close"]').tap()
   await expect.poll(() => page.evaluate(() => window.afield.state.scale)).toBe(0.8)
@@ -255,6 +256,7 @@ test('a resize snapshot does not queue behind a parked reader', async ({ page })
   expect(initial).not.toEqual({ cols: 50, rows: 30 })   // the preset must be a real change
 
   await page.getByRole('button', { name: 'menu' }).tap()
+  await page.locator('#advanced summary').tap()
   await page.getByRole('button', { name: '50×30' }).tap()
   await page.locator('[data-act="close"]').tap()
   // The resize waits for the stream to go quiet (a line every 100ms). Poll both
@@ -288,6 +290,7 @@ test('a resize snapshot supersedes the hold rather than being replayed over', as
   }, { intervals: Array(24).fill(400) }).toBe(true)
 
   await page.getByRole('button', { name: 'menu' }).tap()
+  await page.locator('#advanced summary').tap()
   await page.getByRole('button', { name: '50×30' }).tap()
   await page.locator('[data-act="close"]').tap()
   await expect.poll(() => page.evaluate(() => window.afield.state.cols), { timeout: 8_000 }).toBe(50)

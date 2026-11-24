@@ -135,6 +135,9 @@ export class TtydConnection {
   }
 
   send(text) {
+    // Before any session is chosen there is nowhere for input to go, and
+    // holding it would type it into whichever one is picked later.
+    if (!this.started) return
     const frame = encodeInput(text)
     if (this.connected) this.ws.send(frame)
     else this.queue.push(frame)

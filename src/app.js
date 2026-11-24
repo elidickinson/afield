@@ -23,6 +23,7 @@ const tabsRight = $('tabs-right')
 const places = $('places')
 const placeNow = $('place-now')
 const menuNotice = $('menu-notice')
+const loading = $('loading')
 
 // iOS keeps its own copy of a home-screen app's launch document despite the
 // server's `cache-control: no-cache`. So the page checks for a newer build
@@ -168,18 +169,17 @@ function refreshPlaces({ preserveNotice = false } = {}) {
 const basename = path => path.slice(path.lastIndexOf('/') + 1)
 
 /** The place to land on when the page first loads: last time's, if it is
- *  still around, otherwise whatever `/places` says is most recent. One page,
- *  the same one the menu shows — this is a choice among the recent sessions,
- *  not a scan of every conversation pi has ever kept. */
+ *  still among the recent sessions the menu shows. A browser with nothing
+ *  remembered gets the menu instead: the newest conversation is often one
+ *  already open in a terminal, and joining it would start a second pi on it. */
 async function resolveInitialPlace() {
-  const { current, sessions } = await fetchPlaces({ limit: MENU_PAGE })
   const remembered = readPlace('afield-place')
+  if (!remembered) return null
+  const { sessions } = await fetchPlaces({ limit: MENU_PAGE })
   // A remembered process that has since ended has no row; the conversation it
   // was showing does, which is why the whole place was kept rather than a key.
-  return sessions.find(s => remembered?.processId && s.processId === remembered.processId)
-    ?? sessions.find(s => remembered && samePlace(s, remembered))
-    ?? sessions.find(s => s.processId === current)
-    ?? sessions[0]
+  return sessions.find(s => remembered.processId && s.processId === remembered.processId)
+    ?? sessions.find(s => samePlace(s, remembered))
     ?? null
 }
 
@@ -190,6 +190,7 @@ async function resolveInitialPlace() {
  */
 function commitPlace(next) {
   currentPlace = next
+  menu.classList.remove('first-visit')
   pendingPlace = null
   writePlace('afield-place', currentPlace)
   // Reconnects redial this, so it follows /new, /resume and a rejoin.
@@ -208,8 +209,25 @@ const term = new WTerm(screen, {
   onData: data => conn.send(withMods(data)),
   // After the paint, before wterm's own scroll pinning: the pin reads the
   // geometry the trim decides.
-  onAfterPaint: () => trimBlankTail(),
+  onAfterPaint: () => { trimBlankTail(); checkLoaded() },
 })
+
+/** Say which session is on its way, until its screen has something on it. */
+let loadingTimer = null
+function showLoading(sess) {
+  loading.textContent = `Opening ${basename(sess.cwd)}…`
+  loading.hidden = false
+  // A live screen with no text on it would otherwise keep this up for good.
+  clearTimeout(loadingTimer)
+  loadingTimer = setTimeout(() => { loading.hidden = true }, 5_000)
+}
+
+// The old session's screen stays up until the new one's snapshot replaces
+// it, but nothing paints it in between: its socket's frames are dropped.
+function checkLoaded() {
+  if (loading.hidden) return
+  if ([...screen.querySelectorAll('.term-row')].some(row => row.textContent.trim())) loading.hidden = true
+}
 
 const conn = new TtydConnection({
   // A placeholder until resolveInitialPlace() picks the real one in main() —
@@ -248,6 +266,7 @@ const conn = new TtydConnection({
       pendingPlace = null
       conn.stop()
       conn.discardInput()
+      loading.hidden = true
       showConnection('disconnected')
       // A full pool is the one refusal this viewer can take back: end a
       // session, ask for this one again.
@@ -272,6 +291,7 @@ const conn = new TtydConnection({
       else showMenuNotice(reason || 'terminal ended')
       conn.stop()
       conn.discardInput()
+      loading.hidden = true
       pendingPlace = null
       showConnection('disconnected')
       currentPlace = null
@@ -934,6 +954,7 @@ function openMenu({ preserveNotice = false } = {}) {
   // Always on the ordinary view: the menu is mostly the session list now, and
   // opening into last time's diagnostics would be a puzzle.
   foldDiag(false)
+  $('advanced').open = false
   // Asked for on the way in rather than held from last time: pi is used from
   // other terminals too, so the list goes stale between openings.
   refreshPlaces({ preserveNotice }).catch(() => {})
@@ -1134,15 +1155,15 @@ async function endSession(sess) {
   try {
     const res = await fetch(`/terminal?process=${encodeURIComponent(sess.processId)}`, { method: 'DELETE' })
     gone = res.ok || res.status === 404
-    if (!res.ok && res.status !== 404) $('menu-state').textContent = `End failed (${res.status})`
+    if (!res.ok && res.status !== 404) showMenuNotice(`End failed (${res.status})`)
   } catch {
-    $('menu-state').textContent = 'End failed'
+    showMenuNotice('End failed')
   } finally {
     // Settled either way: a failed end must not read as "this viewer ended
     // it" if someone else gets the session killed for real a moment later.
     endingIds.delete(sess.processId)
     updateEndControl(sess.processId)
-    refreshPlaces().catch(() => {})
+    refreshPlaces({ preserveNotice: !gone }).catch(() => {})
     if (tabsEnabled) refreshTabs()
   }
   return gone
@@ -1322,6 +1343,9 @@ async function walkSession(cwd, kind) {
 
 /** Ask the server to begin a fresh session of `kind` in `dir`, then join it. */
 async function startSession(dir, kind) {
+  // A choice from the moment it is made: a startup lookup still in flight
+  // must not dial the remembered place over it, even if /start fails.
+  selectionVersion++
   const res = await fetch('/start', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -1347,6 +1371,7 @@ function joinSession(sess) {
   // Reaching a session is the end of the picker that asked for it.
   menuView = 'normal'
   pendingPlace = sess
+  showLoading(sess)
   const url = sessionUrl(sess)
   if (conn.started) conn.join(url)
   else {
@@ -1654,7 +1679,7 @@ function buildMenu() {
     }
     const target = e.target.closest('[data-act]')
     if (target) acts[target.dataset.act]()
-    else if (e.target === menu) hideMenu()
+    else if (e.target === menu && !menu.classList.contains('first-visit')) hideMenu()
   })
 }
 
@@ -1735,10 +1760,18 @@ async function main() {
   }, 1000)
 
   const place = await resolveInitialPlace()
-  if (place && selectionVersion === initialVersion) {
-    pendingPlace = place
-    conn.url = sessionUrl(place)
-    conn.connect({ cols: state.wanted.cols, rows: state.wanted.rows })
+  // Unless the viewer already chose something while this was loading.
+  if (selectionVersion === initialVersion) {
+    if (place) {
+      pendingPlace = place
+      showLoading(place)
+      conn.url = sessionUrl(place)
+      conn.connect({ cols: state.wanted.cols, rows: state.wanted.rows })
+    } else {
+      // Also when the viewer opened the menu while this was loading.
+      menu.classList.add('first-visit')
+      if (menu.hidden) openMenu()
+    }
   }
 
   checkForNewBuild()

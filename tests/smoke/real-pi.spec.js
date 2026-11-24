@@ -11,6 +11,7 @@ const ruleWidth = page => page.evaluate(() =>
 
 const setGrid = async (page, label, cols) => {
   await page.getByRole('button', { name: 'menu' }).tap()
+  await page.locator('#advanced summary').tap()
   await page.getByRole('button', { name: label }).tap()
   await page.getByRole('button', { name: 'Done' }).tap()
   await expect.poll(() => ruleWidth(page)).toBe(cols)
@@ -39,6 +40,12 @@ const coreHasText = async (page, text) => (await coreLines(page)).some(line => l
 // same readiness the e2e helpers use.
 const pageReady = async page => {
   await page.goto('/')
+  // A fresh browser opens the menu; the store's one session is its only row.
+  await page.locator('#places .place-row > .place').tap()
+  await joined(page)
+}
+
+const joined = async page => {
   await expect(page.locator('#screen .term-row').first()).toBeVisible({ timeout: 60_000 })
   await expect.poll(() => page.evaluate(() => Boolean(window.afield?.term?.bridge))).toBe(true)
   // The extension emits this once at pi startup, so it is the honest
@@ -111,10 +118,7 @@ test('pi keeps a real scrollback — nothing in the stack imposes an alternate s
   await typeFixture(page)
   await expect.poll(() => fixtureComplete(page)).toBe(true)
   await expect.poll(() => fixtureIds(page)).toEqual(allIds)
-  await page.getByRole('button', { name: 'menu' }).tap()
-  await page.getByRole('button', { name: '50×30' }).tap()
-  await page.getByRole('button', { name: 'Done' }).tap()
-  await expect.poll(() => ruleWidth(page)).toBe(50)
+  await setGrid(page, '50×30', 50)
   // The newest fixture line is still on screen; the rest is history, in order.
   await expect.poll(() => fixtureIds(page)).toEqual(allIds)
   const stillAlt = await page.evaluate(() => window.afield.term.bridge.usingAltScreen())
@@ -132,15 +136,13 @@ test('reconnecting to a running session keeps the whole transcript, in order', a
   await expect.poll(() => fixtureIds(page)).toEqual(allIds)
 
   // Shrink the grid — the operation that used to scramble history.
-  await page.getByRole('button', { name: 'menu' }).tap()
-  await page.getByRole('button', { name: '50×30' }).tap()
-  await page.getByRole('button', { name: 'Done' }).tap()
-  await expect.poll(() => ruleWidth(page)).toBe(50)
+  await setGrid(page, '50×30', 50)
   await expect.poll(() => fixtureIds(page)).toEqual(allIds)
 
   // Lose the page, come back. A fresh viewer must get the same ordered history.
+  // The browser remembers the session now, so it rejoins without the menu.
   await page.reload()
-  await pageReady(page)
+  await joined(page)
   await expect.poll(() => fixtureIds(page)).toEqual(allIds)
   await expect.poll(() => page.evaluate(() => window.afield.term.bridge.getScrollbackCount()))
     .toBeGreaterThan(0)
@@ -176,6 +178,7 @@ test('a resize does not dump a reader at the live edge', async ({ page }) => {
   expect(before).toBeGreaterThan(0.3)
 
   await page.getByRole('button', { name: 'menu' }).tap()
+  await page.locator('#advanced summary').tap()
   await page.getByRole('button', { name: '120×40' }).tap()
   await page.getByRole('button', { name: 'Done' }).tap()
   await expect.poll(() => repaintLanded(page)).toBe(true)

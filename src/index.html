@@ -26,6 +26,7 @@
   <div id="viewport">
     <div id="stage"><div id="screen"></div></div>
   </div>
+  <div id="loading" hidden></div>
 
   <div id="conn" hidden></div>
   <div id="tabs" hidden></div>
@@ -42,12 +43,18 @@
 
 <div id="menu" hidden>
   <div class="menu-card">
-    <div class="menu-row"><span id="menu-state">connecting…</span><button data-act="close">Done</button></div>
+    <!-- A first visit (#menu.first-visit) shows only the session list under
+         its own title: there is nothing to go back to, and nothing to tune
+         yet. Reload stays, for a list that will not load. -->
+    <div class="menu-row">
+      <span id="menu-state">no session selected</span><button data-act="close">Done</button>
+      <span class="first-visit-only">Choose a session</span><button class="first-visit-only" data-act="reload">↻ Reload app</button>
+    </div>
     <div id="menu-notice" hidden></div>
     <!-- Under the connection state deliberately, which is what makes it read
          without a heading of its own: the line above says what is wrong, and
          these are the three things to try about it. -->
-    <div class="menu-row">
+    <div class="menu-row" id="menu-repair">
       <button data-act="reconnect">⇄ Reconnect</button>
       <button data-act="clear-view">✕ Clear view</button>
       <button data-act="reload">↻ Reload app</button>
@@ -57,15 +64,10 @@
     <div class="menu-head">Folder <span id="place-now"></span></div>
     <div id="places"></div>
     <div class="menu-row"><button id="tabs-toggle" data-act="tabs"></button></div>
-    <div class="menu-head">Grid</div>
-    <div class="menu-row" id="presets"></div>
-    <div class="menu-head">Scroll and zoom <span id="scale-val"></span></div>
+    <div class="menu-head">Scroll</div>
     <div class="menu-row">
       <button data-act="top">Top</button>
       <button data-act="bottom">Bottom</button>
-      <button data-act="zoom-out">−</button>
-      <button data-act="zoom-reset">100%</button>
-      <button data-act="zoom-in">+</button>
     </div>
     <div class="menu-head">Paste</div>
     <div class="menu-row">
@@ -73,6 +75,17 @@
              autocorrect="off" autocapitalize="off" spellcheck="false" autocomplete="off">
       <button data-act="send-paste">Send</button>
     </div>
+    <details id="advanced">
+      <summary class="menu-head menu-toggle">Advanced</summary>
+      <div class="menu-head">Grid and theme</div>
+      <div class="menu-row" id="presets"></div>
+      <div class="menu-head">Zoom <span id="scale-val"></span></div>
+      <div class="menu-row">
+        <button data-act="zoom-out">−</button>
+        <button data-act="zoom-reset">100%</button>
+        <button data-act="zoom-in">+</button>
+      </div>
+    </details>
     </div>
     <div class="menu-head menu-toggle" data-act="diag">Diagnostics <span id="diag-caret">▸</span></div>
     <pre id="diag" hidden></pre>

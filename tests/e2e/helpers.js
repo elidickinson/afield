@@ -3,7 +3,7 @@
 import { test as base, expect } from '@playwright/test'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -35,9 +35,15 @@ export const test = base.extend({
    * suite is long enough to cross it, and a per-page browser is where the leak
    * dies.
    */
-  context: async ({ playwright, browserName, _combinedContextOptions }, use) => {
+  context: async ({ playwright, browserName, _combinedContextOptions, store }, use) => {
     const browser = await playwright[browserName].launch()
     const context = await browser.newContext(_combinedContextOptions)
+    // A browser that has been here before, on the newest seeded session: one
+    // with nothing remembered opens the menu instead of joining anything.
+    // Only when unset, since this runs again on every navigation.
+    await context.addInitScript(place => {
+      if (!localStorage.getItem('afield-place')) localStorage.setItem('afield-place', JSON.stringify(place))
+    }, store.landing)
     await use(context)
     await context.close()
     await browser.close()
@@ -53,10 +59,13 @@ export const test = base.extend({
     const root = await mkdtemp(join(tmpdir(), 'afield-e2e-store-'))
     const sessionDir = join(root, 'sessions')
     await mkdir(sessionDir)
+    let landing
     const seed = async cwd => {
       const slug = join(sessionDir, `-${cwd.replaceAll('/', '-')}-`)
+      const id = randomUUID()
       await mkdir(slug, { recursive: true })
-      await writeFile(join(slug, 'a.jsonl'), `${JSON.stringify({ type: 'session', version: 3, id: randomUUID(), cwd })}\n`)
+      await writeFile(join(slug, 'a.jsonl'), `${JSON.stringify({ type: 'session', version: 3, id, cwd })}\n`)
+      landing = { id, cwd: await realpath(cwd) }
     }
     // There is no "start fresh in whatever folder has no history yet" any
     // more — a viewer only ever joins a session /places already lists — so
@@ -64,7 +73,7 @@ export const test = base.extend({
     // so a spec that also asks for `folders` still lands on the newest of
     // those. Each seed gets its own mtime, in the order seeded: the folder
     // session (cwd) oldest, then the named folders, so the last folder named
-    // in `folders` is what a fresh viewer lands on. Times are relative to
+    // in `folders` is the newest, and the one the browser remembers (`landing`). Times are relative to
     // now — a fixed future stamp would silently invert the order on a clock
     // that reads before it — and a second apart, which no mtime resolution
     // question can collapse.
@@ -80,7 +89,7 @@ export const test = base.extend({
       await utimes(join(sessionDir, `-${cwd.replaceAll('/', '-')}-`, 'a.jsonl'),
         new Date(t), new Date(t))
     }
-    await use({ root, sessionDir, at: name => join(root, name) })
+    await use({ root, sessionDir, landing, at: name => join(root, name) })
     await rm(root, { recursive: true, force: true })
   },
   /**

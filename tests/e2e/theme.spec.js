@@ -15,7 +15,10 @@ const termColor = page => page.evaluate(() => {
   }
 })
 
-const openMenu = page => page.getByRole('button', { name: 'menu' }).tap()
+const openMenu = async page => {
+  await page.getByRole('button', { name: 'menu' }).tap()
+  await page.locator('#advanced summary').tap()
+}
 
 test('the default theme is dark, and the light button flips the whole UI, sticks on reload', async ({ page }) => {
   await ready(page)

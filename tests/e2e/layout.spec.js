@@ -4,6 +4,7 @@ import { test, expect, liveRows, ready, settled, fillScrollback, distanceFromBot
 test('a grid preset resizes the PTY and the client together', async ({ page }) => {
   await ready(page)
   await page.getByRole('button', { name: 'menu' }).tap()
+  await page.locator('#advanced summary').tap()
   await page.getByRole('button', { name: '120×40' }).tap()
   await expect(page.locator('#screen')).toContainText('120x40')
   expect(await liveRows(page).count()).toBe(40)
@@ -12,6 +13,7 @@ test('a grid preset resizes the PTY and the client together', async ({ page }) =
 test('a grid wider than the screen pans horizontally rather than reflowing', async ({ page }) => {
   await ready(page)
   await page.getByRole('button', { name: 'menu' }).tap()
+  await page.locator('#advanced summary').tap()
   await page.getByRole('button', { name: '160×50' }).tap()
   await page.getByRole('button', { name: 'Done' }).tap()
   // Resizes wait for the output to go quiet, so this cannot be read at once.
@@ -35,6 +37,7 @@ test('zoom changes font size and refits the PTY grid in both directions', async 
   })
   const before = await metrics()
   await page.getByRole('button', { name: 'menu' }).tap()
+  await page.locator('#advanced summary').tap()
   await page.locator('[data-act="zoom-in"]').tap()
   await expect(page.locator('#scale-val')).toHaveText('125%')
   await expect.poll(() => page.evaluate(() => window.afield.state.cols)).toBeLessThan(before.cols)
@@ -73,6 +76,7 @@ test('zoom keeps a parked reader near their place in scrollback', async ({ page 
   const before = await share()
   const cols = await page.evaluate(() => window.afield.state.cols)
   await page.getByRole('button', { name: 'menu' }).tap()
+  await page.locator('#advanced summary').tap()
   await page.locator('[data-act="zoom-in"]').tap()
   await expect.poll(() => page.evaluate(() => window.afield.state.cols)).toBeLessThan(cols)
   await expect.poll(async () => Math.abs(await share() - before)).toBeLessThan(0.05)
@@ -178,6 +182,7 @@ test('a preset picked before the startup settle outlasts it', async ({ page }) =
   await movingAtStartup(page)
   await ready(page)
   await page.getByRole('button', { name: 'menu' }).tap()
+  await page.locator('#advanced summary').tap()
   await page.getByRole('button', { name: '120×40' }).tap()
   await page.evaluate(() => window.comeToRest())
   // Past the settle, and past any resize it held back for quiet output.
@@ -424,6 +429,7 @@ test('the document is not scrollable and the terminal claims vertical drags', as
 test('Fit refits rather than throwing the click event at the layout', async ({ page }) => {
   await ready(page)
   await page.getByRole('button', { name: 'menu' }).tap()
+  await page.locator('#advanced summary').tap()
   await page.getByRole('button', { name: '50×30' }).tap()
   await expect.poll(() => page.evaluate(() => window.afield.state.rows)).toBe(30)
 

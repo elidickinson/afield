@@ -17,9 +17,12 @@ const rows = page => page.locator('#places .place')
 
 const seedHistory = async store => {
   const folder = join(store.sessionDir, `-${process.cwd().replaceAll('/', '-')}-`)
+  // Older than the seeded folders, so the remembered one stays on the first page.
+  const old = new Date(Date.now() - 120_000)
   for (let i = 0; i < 220; i++) {
-    await writeFile(join(folder, `fill-${i}.jsonl`),
-      `${JSON.stringify({ type: 'session', version: 3, id: `fill-${i}`, cwd: process.cwd() })}\n`)
+    const file = join(folder, `fill-${i}.jsonl`)
+    await writeFile(file, `${JSON.stringify({ type: 'session', version: 3, id: `fill-${i}`, cwd: process.cwd() })}\n`)
+    await utimes(file, old, old)
   }
   return folder
 }
@@ -117,7 +120,7 @@ test('two folders sharing a conversation id remain separate running terminals', 
   const file = name => join(store.sessionDir, `-${store.at(name).replaceAll('/', '-')}-`, 'a.jsonl')
   const alpha = JSON.parse(await readFile(file('alpha'), 'utf8'))
   const beta = JSON.parse(await readFile(file('beta'), 'utf8'))
-  await writeFile(file('beta'), `${JSON.stringify({ ...beta, id: alpha.id })}\n`)
+  await writeFile(file('alpha'), `${JSON.stringify({ ...alpha, id: beta.id })}\n`)
 
   await ready(page)
   await openMenu(page)
@@ -144,6 +147,49 @@ test('a remembered place whose terminal has gone finds its conversation again', 
   await expect(page.locator('#screen')).toContainText('alpha')
   await openMenu(page)
   await expect(page.locator('#places .place.here .place-name')).toHaveText('alpha')
+})
+
+test('a browser with nothing remembered gets only the session list, until it picks one', async ({ context, server }) => {
+  // A context of its own: the fixture's seeds every page with a remembered place.
+  const fresh = await (await context.browser().newContext({ hasTouch: true })).newPage()
+  await fresh.goto(server.url)
+  const beta = fresh.locator('#places .place').filter({ hasText: 'beta' })
+  await expect(beta).toBeVisible()
+  await expect(fresh.getByText('Choose a session')).toBeVisible()
+  await expect(fresh.getByRole('button', { name: 'Reload app' })).toBeVisible()
+  for (const control of ['[data-act="close"]', '[data-act="reconnect"]', '[data-act="top"]', '#advanced']) {
+    await expect(fresh.locator(control)).toHaveCount(1)
+    await expect(fresh.locator(control)).toBeHidden()
+  }
+  expect(await fresh.evaluate(() => window.afield.conn.ws === null)).toBe(true)
+
+  // Nothing behind it to go back to, so the backdrop does not close it.
+  await fresh.mouse.click(5, 5)
+  await expect(fresh.locator('#menu')).toBeVisible()
+
+  await beta.tap()
+  await expect(fresh.locator('#screen')).toContainText('beta')
+  await fresh.locator('#keys button[aria-label="menu"]').tap()
+  await expect(fresh.getByRole('button', { name: 'Done' })).toBeVisible()
+  await expect(fresh.getByText('Choose a session')).toBeHidden()
+})
+
+test('a session on its way says so until its screen arrives', async ({ page }) => {
+  await ready(page)
+  // Hold the next socket's frames back, as a pi still starting up would.
+  let release
+  const held = new Promise(done => { release = done })
+  await page.routeWebSocket(/\/ws\?/, ws => {
+    const server = ws.connectToServer()
+    server.onMessage(async message => { await held; ws.send(message) })
+  })
+  await openMenu(page)
+  await rows(page).filter({ hasText: 'alpha' }).tap()
+  await expect(page.locator('#loading')).toHaveText('Opening alpha…')
+  await expect(page.locator('#loading')).toBeVisible()
+  release()
+  await expect(page.locator('#screen')).toContainText('alpha')
+  await expect(page.locator('#loading')).toBeHidden()
 })
 
 test('ending the watched session during a refused start still opens the one asked for', async ({ page }) => {
@@ -258,23 +304,55 @@ test('a terminal that went away while the phone was off the air ends like any ot
   await expect.poll(() => storedPlace(page, 'afield-place')).toMatchObject({ id: beta.id, cwd: beta.cwd })
 })
 
-test('a late startup lookup cannot replace an explicit selection', async ({ page }) => {
-  let release
+/** Hold back the startup lookup of the remembered place until `release()`;
+ *  `settled()` resolves once the page has had the answer and acted on it. */
+const holdStartupLookup = async page => {
+  let release, intercepted
   const held = new Promise(done => { release = done })
+  const reached = new Promise(done => { intercepted = done })
   let requests = 0
-  await page.route('**/places', async route => {
-    if (++requests === 1) await held
+  await page.route(/\/places\?/, async route => {
+    if (++requests === 1) { intercepted(); await held }
     await route.continue()
   })
+  return {
+    reached,
+    settled: async () => {
+      const answered = page.waitForResponse(/\/places\?/)
+      release()
+      await (await answered).finished()
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+    },
+  }
+}
+
+test('a late startup lookup cannot replace an explicit selection', async ({ page }) => {
+  const lookup = await holdStartupLookup(page)
   await page.goto('/')
+  await lookup.reached
   await openMenu(page)
   await expect(rows(page).filter({ hasText: 'alpha' })).toBeVisible()
   await rows(page).filter({ hasText: 'alpha' }).tap()
   await expect(page.locator('#screen')).toContainText('alpha')
-  release()
-  await expect.poll(() => page.title()).toContain('/alpha')
+  const chosen = await page.evaluate(() => window.afield.conn.url)
+  await lookup.settled()
+  expect(await page.evaluate(() => window.afield.conn.url)).toBe(chosen)
   await openMenu(page)
   await expect(page.locator('#places .place.here .place-name')).toHaveText('alpha')
+})
+
+test('a new session asked for during the startup lookup is not overridden by it, even when refused', async ({ page }) => {
+  const lookup = await holdStartupLookup(page)
+  await page.route('**/start', route => route.fulfill({ status: 500, body: 'could not start here' }))
+  await page.goto('/')
+  await lookup.reached
+  await openMenu(page)
+  await rows(page).filter({ hasText: '+ New pi session' }).tap()
+  await rows(page).filter({ hasText: 'alpha' }).tap()
+  await expect(page.locator('#menu-notice')).toHaveText('could not start here')
+  await lookup.settled()
+  expect(await page.evaluate(() => window.afield.conn.ws === null)).toBe(true)
+  await expect(page.locator('#menu-notice')).toHaveText('could not start here')
 })
 
 test('a row shows when the session was last active', async ({ page, store }) => {
@@ -528,6 +606,16 @@ test('a shared session row shows its viewer count', async ({ page, context }) =>
 
   const beta = page.locator('#places .place-row').filter({ hasText: 'beta' })
   await expect(beta.locator('.place-watchers')).toHaveText('2 watching')
+})
+
+test('an End the server refuses says so in the menu', async ({ page }) => {
+  await page.route('**/terminal?process=*', route => route.fulfill({ status: 500 }))
+  await ready(page)
+  await openMenu(page)
+  const end = rows(page).filter({ hasText: betaLabel() }).first().locator('xpath=..').locator('.place-end')
+  await end.tap()
+  await end.tap()
+  await expect(page.locator('#menu-notice')).toHaveText('End failed (500)')
 })
 
 test('ending a running session from its row stops it and leaves the menu', async ({ page }) => {

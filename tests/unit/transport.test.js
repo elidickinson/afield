@@ -75,6 +75,14 @@ test('input typed while disconnected is queued and flushed on reconnect', () => 
   assert.ok(bodies.some(b => b === '0hello'))
 })
 
+test('input before any session is chosen is dropped, not delivered to the next one', () => {
+  const { c, sock } = setup()
+  c.send('typed into nothing')
+  c.connect({ cols: 50, rows: 30 })
+  sock().open()
+  assert.deepEqual(sock().sent.slice(1), [], 'only the handshake goes out')
+})
+
 test('backoff grows on repeated failure and resets once connected', () => {
   const { c, sock, timers } = setup()
   const retry = () => timers.shift().fn()
