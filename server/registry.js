@@ -12,10 +12,12 @@ const KILL_GRACE_MS = 2_000
 // How many sessions may run at once. The one place the pool size is decided.
 const CAP = 10
 const SESSION_EXTENSION = fileURLToPath(new URL('../pi-extensions/afield-session.ts', import.meta.url))
+// What each session's child process runs.
+const SESSION_MAIN = fileURLToPath(new URL('./session-main.js', import.meta.url))
 
 export class Registry {
   #children = new Map() // processId -> child
-  #cliPath
+  #sessionMain
   #pi
   #shell
   #socketDir
@@ -30,8 +32,8 @@ export class Registry {
    *  it owns every conversation. `shell` is the path of a login shell, a plain
    *  terminal with no conversation. Either may be absent, and that kind is
    *  then not offered. */
-  constructor({ cliPath, pi, shell, socketDir, cap = CAP, scrollback = DEFAULT_SCROLLBACK }) {
-    this.#cliPath = cliPath
+  constructor({ sessionMain = SESSION_MAIN, pi, shell, socketDir, cap = CAP, scrollback = DEFAULT_SCROLLBACK }) {
+    this.#sessionMain = sessionMain
     this.#pi = pi
     this.#shell = shell
     this.#socketDir = socketDir
@@ -107,10 +109,7 @@ export class Registry {
       : [this.#shell, '-l']
     let proc
     try {
-      proc = fork(this.#cliPath, [
-        '--internal-socket', socketPath, '--internal-cwd', cwd,
-        '--scrollback', String(this.#scrollback), '--', command, ...runtimeArgs,
-      ], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: { ...process.env, AFIELD_IDENTITY: identityPath, AFIELD_PROCESS_ID: processId } })
+      proc = fork(this.#sessionMain, [socketPath, cwd, String(this.#scrollback), command, ...runtimeArgs], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: { ...process.env, AFIELD_IDENTITY: identityPath, AFIELD_PROCESS_ID: processId } })
     } catch (err) {
       // spawn() itself failed -- no process, no exit to clean up after -- and
       // the identity file written above would be the one thing left claiming

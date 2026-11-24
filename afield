@@ -1,248 +1,231 @@
-#!/bin/bash
-# The entry point. Everything here runs in the foreground and owns what it
-# starts. The server holds every session it has been asked to join, in the
-# background, until it is stopped: ending the server (Ctrl-C here) ends all
-# of them at once, but nothing in front of it does.
-set -euo pipefail
+#!/usr/bin/env node
+// The entry point: reads the command line and runs one command. `serve` holds
+// every session in the foreground until it is stopped (Ctrl-C here ends all of
+// them at once); the other commands talk to a server that is already running.
+import { attach } from './server/attach.js'
+import { keyPath, saveKey } from './server/auth.js'
+import { end, sessions, start } from './server/control.js'
+import { serve } from './server/serve.js'
+import { execFileSync } from 'node:child_process'
+import { accessSync, constants, existsSync, statSync } from 'node:fs'
+import { isIP } from 'node:net'
+import { homedir } from 'node:os'
+import { delimiter, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { parseArgs } from 'node:util'
 
-# Resolve through symlinks so ~/bin/afield -> repo/afield, or npm's
-# global bin link, still finds server/.
-self=$0
-while [[ -L "$self" ]]; do
-  self_dir=$(cd -P "$(dirname "$self")" && pwd)
-  self=$(readlink "$self")
-  [[ "$self" == /* ]] || self=$self_dir/$self
-done
-root=$(cd -P "$(dirname "$self")" && pwd)
-# The folder the user ran this in, before the dispatch below cd's into the
-# checkout: `new` starts a session there, not here.
-caller_cwd=$PWD
-cd "$root" || { echo "afield: cannot enter $root" >&2; exit 1; }
-[[ -f server/cli.js ]] || { echo "afield: $root does not look like the afield checkout" >&2; exit 1; }
+const USAGE = `Usage: afield [command] [options] [-- program args...]
 
-port="${AFIELD_PORT:-7681}"
-# Empty means the server's own default; the pool size is decided there.
-cap=""
-bind="${AFIELD_BIND:-127.0.0.1}"
-# The one hostname a proxy in front of this may present. Only needed when you
-# reach it by name rather than by address; see --hostname in the usage.
-hostname="${AFIELD_HOSTNAME:-}"
-theme="${AFIELD_THEME:-dark}"
-# Empty means the server's own default.
-scrollback=""
-newdir="${AFIELD_NEW_DIR:-}"
-no_sign_in=""
-# Set by any option only serve reads, so a bare call that names one serves.
-serve_option=""
-
-default_program=(pi)
-no_pi=""
-# What `new` starts: empty for pi, or shell.
-kind=""
-
-usage() {
-  cat <<'USAGE'
-Usage: afield [command] [options] [program...]
-
-  sessions       list sessions on the server (the default when one is running)
-  end [fragment|n] end a running session
-  serve          serve the terminal (the default when none is running)
-  new [--shell]  start a fresh pi, or a terminal, in this folder and attach to it
-  attach [fragment|n] attach this terminal to a running server
+  serve          serve the terminal (the default with no command)
+  sessions       list running sessions
+  attach [NAME]  attach this terminal to a session; prompts if several match
   attach -       reattach to the last session attached from this machine
-  resume         alias for attach
+  new [--shell]  start a fresh pi or a terminal here, and attach to it
+  end [NAME]     end a running session after confirmation (--yes skips it)
   set-key        pick your own sign-in key instead of the one made for you
 
 Options
 
-  --lan          short for --bind 0.0.0.0
-  --bind ADDR    listen on one address (default 127.0.0.1, or $AFIELD_BIND)
+  --bind ADDR    listen on, or find the server at, one address
+                 (default 127.0.0.1, or $AFIELD_BIND)
   --port N       default 7681, or $AFIELD_PORT
-  --cap N        how many sessions run at once (default 10); at the limit,
-                 starting or joining asks which running session to end
-  --hostname NAME the name a proxy in front of this presents, e.g. the
-                 Cloudflare or tailnet hostname (or $AFIELD_HOSTNAME)
-  --theme NAME   dark (default) or light; the menu can also switch per-device
-  --scrollback N lines of history kept, and re-sent on reconnect (default 10000)
-  --new-dir DIR  where the phone's "new session" starts (default: this folder,
-                 or $AFIELD_NEW_DIR)
-  --no-pi        serve: offer only terminals, for a machine without pi
-  --shell        new: start a terminal running your $SHELL instead of pi
-  --no-sign-in   serve: let every connection in without the sign-in key
-  --yes          skip the confirmation when ending a session
 
-Loopback is the default, for this machine and for a tunnel or proxy running on
-it. Use --lan to reach it from a phone on the same wifi.
+serve only
 
-Joining a session spawns it in the background if it is not already running,
-and leaves it running when you look away — the phone, a browser tab and any
-number of `attach`ed terminals can each be looking at a different one at the
-same time, the way running pi a few times in different terminals would be.
-Whichever session a viewer is looking at, the narrowest viewer of that one
-decides its size, because this is meant to be read on a phone.
-`attach [name-or-path|n]` joins a server that is already running; it does not
-start one, and prompts if more than one session matches. `new` starts a fresh
-session in the folder it was run from and attaches to it at once. `attach -` rejoins the
-last session attached from this machine. `sessions` lists the
-running ones, and `end [fragment|n]` stops a running session after confirmation;
-`--yes` skips that confirmation. Exiting the program in a session also ends it,
-and Ctrl-C in the terminal serving all of them ends every session at once.
+  --hostname NAME  the name a proxy in front of this presents, e.g. the
+                   Cloudflare or tailnet hostname (or $AFIELD_HOSTNAME)
+  --quick-tunnel   reach this from anywhere through a Cloudflare quick tunnel,
+                   for trying afield out: a new random name every run
+  --cap N          how many sessions run at once (default 10); at the limit,
+                   starting or joining asks which running session to end
+  --theme NAME     dark (default) or light, or $AFIELD_THEME
+  --scrollback N   lines of history kept and re-sent on reconnect
+                   (default 10000)
+  --new-dir DIR    where the phone's "new session" starts (default: this
+                   folder, or $AFIELD_NEW_DIR)
+  --no-pi          offer only terminals, for a machine without pi
+  --no-sign-in     let every connection in without the sign-in key
 
-The menu offers every session pi has a transcript for, newest first, whether
-or not it is currently running, and terminals that run your $SHELL.
+The program after -- is what pi sessions run, pi by default:
+  afield serve -- pi --model MODEL
 
-Every browser signs in once with a key, kept in ~/.config/afield/key and
-made on first use unless you pick one with set-key. serve prints it with a QR
-code that signs a phone in, and the commands here read it from that file.
-Capitals, spaces and dashes in it don't count. Nothing limits guesses, so a key
-you pick should be long. Delete the file or set a new key, then restart serve,
-to sign every device out.
+Loopback is the default, for this machine and for a tunnel or proxy running on it. Use --bind 0.0.0.0 to reach it from a phone on the same wifi.
 
-A page on any site you visit can open a WebSocket to this server, so sockets
-are refused unless their Origin matches the address they connected to. Reaching
-it by address needs nothing; reaching it by name needs that name in --hostname.
-USAGE
+Sessions keep running when you look away; Ctrl-C in the terminal serving them ends every session at once. NAME matches a session's label, folder, path or ID, or is a row number from \`afield sessions\`.
+
+Every browser signs in once with a key, kept in ~/.config/afield/key and made on first use unless you pick one with set-key. serve prints it with a QR code that signs a phone in. Delete the file or set a new key, then restart serve, to sign every device out.
+
+Sockets are refused unless their Origin matches the address they connected to. Reaching the server by address needs nothing; by name needs --hostname.
+`
+
+const usageError = message => { console.error(`afield: ${message}`); process.exit(2) }
+const die = message => { console.error(`afield: ${message}`); process.exit(1) }
+
+// What finds a server; serve also listens there.
+const where = {
+  bind: { type: 'string', default: process.env.AFIELD_BIND || '127.0.0.1' },
+  port: { type: 'string', default: process.env.AFIELD_PORT || '7681' },
+}
+const COMMANDS = {
+  serve: {
+    options: {
+      ...where,
+      hostname: { type: 'string', default: process.env.AFIELD_HOSTNAME || undefined },
+      'quick-tunnel': { type: 'boolean' },
+      cap: { type: 'string' },
+      theme: { type: 'string', default: process.env.AFIELD_THEME || 'dark' },
+      scrollback: { type: 'string' },
+      'new-dir': { type: 'string', default: process.env.AFIELD_NEW_DIR || '.' },
+      'no-pi': { type: 'boolean' },
+      'no-sign-in': { type: 'boolean' },
+    },
+    names: 0,
+  },
+  sessions: { options: where, names: 0 },
+  attach: { options: where, names: 1 },
+  new: { options: { ...where, shell: { type: 'boolean' } }, names: 0 },
+  end: { options: { ...where, yes: { type: 'boolean' } }, names: 1 },
+  'set-key': { options: {}, names: 0 },
 }
 
-die() { echo "afield: $*" >&2; exit 1; }
-usage_error() { echo "afield: $*" >&2; exit 2; }
+// Everything after `--` belongs to the program, so a flag of its own (pi has
+// its own --theme, say) never reads as one of ours.
+const argv = process.argv.slice(2)
+const split = argv.indexOf('--')
+const ours = split === -1 ? argv : argv.slice(0, split)
+const program = split === -1 ? [] : argv.slice(split + 1)
+if (ours[0] === 'help') { console.log(USAGE); process.exit(0) }
+const explicit = Object.hasOwn(COMMANDS, ours[0])
+const cmd = explicit ? ours.shift() : 'serve'
 
-cmd=""
-yes=0
-end_match=""
-attach_previous=0
+let values, names
+try {
+  ;({ values, positionals: names } = parseArgs({
+    args: ours,
+    options: { ...COMMANDS[cmd].options, help: { type: 'boolean', short: 'h' } },
+    allowPositionals: true,
+  }))
+} catch (err) {
+  if (!err.code?.startsWith('ERR_PARSE_ARGS')) throw err
+  usageError(err.message)
+}
+if (values.help) { console.log(USAGE); process.exit(0) }
+const allowed = COMMANDS[cmd].names
+if (names.length > allowed) {
+  const extra = names[allowed]
+  if (Object.hasOwn(COMMANDS, extra)) usageError(`the command goes first: afield ${extra} ...`)
+  if (!explicit) usageError(`unknown command: ${extra}`)
+  usageError(`${cmd} takes ${allowed ? 'at most one name' : 'no arguments'}`)
+}
+if (program.length > 0 && cmd !== 'serve') usageError('only serve runs a program (after --)')
 
-# Options can come either side of the command; serve's first non-option is the
-# program, while end captures one fragment and can still read options after it.
-take_options() {
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --lan|--cap|--hostname|--theme|--scrollback|--new-dir|--no-pi|--no-sign-in) serve_option=1 ;;
-    esac
-    case "$1" in
-      --lan) bind=0.0.0.0; shift ;;
-      --bind) [[ $# -ge 2 ]] || usage_error "--bind needs a value"; bind=$2; shift 2 ;;
-      --port) [[ $# -ge 2 ]] || usage_error "--port needs a value"; port=$2; shift 2 ;;
-      --cap) [[ $# -ge 2 ]] || usage_error "--cap needs a value"; cap=$2; shift 2 ;;
-      --hostname) [[ $# -ge 2 ]] || usage_error "--hostname needs a value"; hostname=$2; shift 2 ;;
-      --theme) [[ $# -ge 2 ]] || usage_error "--theme needs a value"; theme=$2; shift 2 ;;
-      --scrollback) [[ $# -ge 2 ]] || usage_error "--scrollback needs a value"; scrollback=$2; shift 2 ;;
-      --new-dir) [[ $# -ge 2 ]] || usage_error "--new-dir needs a value"; newdir=$2; shift 2 ;;
-      --no-pi) no_pi=1; shift ;;
-      --shell) kind=shell; shift ;;
-      --no-sign-in) no_sign_in=1; shift ;;
-      --yes) yes=1; shift ;;
-      -h|--help|help) usage; exit 0 ;;
-      --) shift; break ;;
-      -)
-        [[ "$cmd" == attach && "$attach_previous" -eq 0 ]] || usage_error "unknown option $1"
-        attach_previous=1; shift ;;
-      -*) usage_error "unknown option $1" ;;
-      serve|sessions|end|new|attach|resume|set-key)
-        [[ -z "$cmd" ]] || break        # a second one is the program's business
-        cmd=$1
-        [[ "$cmd" != resume ]] || cmd=attach
-        shift ;;
-      *)
-        if [[ "$cmd" == end && -z "$end_match" ]]; then
-          end_match=$1; shift
-        else
-          break
-        fi ;;
-    esac
-  done
-  REST=("$@")
+// A typo would otherwise reach node-pty or xterm as NaN and fail somewhere far
+// from the mistake.
+const whole = name => {
+  const raw = values[name]
+  if (raw === undefined) return undefined
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < 0) usageError(`--${name} needs a whole number, got ${JSON.stringify(raw)}`)
+  return n
 }
 
-REST=()
-take_options "$@"
-set -- ${REST[@]+"${REST[@]}"}
-if [[ -z "$cmd" && $# -gt 0 ]]; then
-  usage_error "unknown command: $1"
-fi
-# Bare: list what a running server has, or become the server when none answers
-# or an option only serve reads was given.
-if [[ -z "$cmd" ]]; then
-  if [[ -z "$serve_option" ]] && (: <>"/dev/tcp/$bind/$port") 2>/dev/null; then cmd=sessions; else cmd=serve; fi
-fi
-[[ -z "$no_pi" || "$cmd" == serve ]] || usage_error "--no-pi is for serve"
-[[ -z "$kind" || "$cmd" == new ]] || usage_error "--shell is for new"
+if (cmd === 'set-key') {
+  const key = await readHidden('New sign-in key (not shown): ')
+  if (!saveKey(key)) die('the key cannot be empty')
+  console.log(`Saved in ${keyPath()}. Restart serve to use it; that signs every device out.`)
+} else if (cmd === 'serve') {
+  await serve(checkServe())
+} else {
+  const url = `ws://${isIP(values.bind) === 6 ? `[${values.bind}]` : values.bind}:${whole('port')}`
+  if (cmd === 'sessions') await sessions(url)
+  else if (cmd === 'end') await end(url, { match: names[0], yes: values.yes })
+  else if (cmd === 'attach') {
+    await attach(names[0] === '-' ? { url: `${url}/ws`, previous: true } : { url: `${url}/ws`, match: names[0] })
+  } else {
+    const started = await start(url, { cwd: process.cwd(), kind: values.shell ? 'shell' : undefined })
+    if (started) await attach({ url: started.wsUrl, session: started.processId })
+  }
+}
 
-# Follows --bind: node resolves `localhost` to ::1 on a machine that prefers
-# IPv6, so a URL pinned to 127.0.0.1 would never find a server that bound by
-# name. An IPv6 literal needs brackets to go in one.
-case "$bind" in *:*) host="[$bind]" ;; *) host=$bind ;; esac
+/** serve's options, checked here so a mistake is said before anything starts. */
+function checkServe() {
+  const { bind, hostname, theme } = values
+  const [port, cap, scrollback] = ['port', 'cap', 'scrollback'].map(whole)
+  if (!['dark', 'light'].includes(theme)) usageError(`${theme} is not a theme (dark or light)`)
 
-case "$cmd" in
-  serve)
-    if [[ -n "$no_pi" ]]; then
-      [[ $# -eq 0 ]] || usage_error "--no-pi takes no program"
-    else
-      [[ $# -gt 0 ]] || set -- "${default_program[@]}"
-      # A pi that cannot run is said here rather than on the phone when the
-      # first session fails to start. A bare name is a PATH lookup; a relative
-      # path is read from where you ran this, not the install folder this
-      # script cd'd into.
-      case "$1" in
-        */*)
-          [[ "$1" == /* ]] || set -- "$caller_cwd/$1" "${@:2}"
-          [[ -f "$1" && -x "$1" ]] || die "$1 is not an executable file" ;;
-        *) command -v "$1" >/dev/null ||
-             die "$1 is not on PATH$([[ "$1" == pi ]] && echo ' -- install it: npm install -g @earendil-works/pi-coding-agent, or serve --no-pi for terminals only')" ;;
-      esac
-    fi
+  // A quoted or environment ~ reaches here unexpanded.
+  const newDir = resolve(values['new-dir'].replace(/^~(?=$|\/)/, homedir()))
+  if (!(existsSync(newDir) && statSync(newDir).isDirectory())) usageError(`no such directory: ${newDir}`)
 
-    # New sessions start where serve was run, and a relative --new-dir is read
-    # from there too, not from the install folder this script cd'd into. A
-    # quoted or environment ~ reaches here unexpanded.
-    newdir=${newdir:-$caller_cwd}
-    [[ "$newdir" == "~" || "$newdir" == "~/"* ]] && newdir=$HOME${newdir#\~}
-    [[ "$newdir" == /* ]] || newdir=$caller_cwd/$newdir
+  // Terminals run your login shell, the one a desktop terminal would.
+  const shell = process.env.SHELL || undefined
+  let pi
+  if (values['no-pi']) {
+    if (program.length > 0) usageError('--no-pi takes no program')
+    if (!shell) usageError('--no-pi leaves only terminals, and there is no $SHELL for them to run')
+  } else {
+    const [command, ...args] = program.length > 0 ? program : ['pi']
+    // A program that cannot run is said here rather than on the phone, where
+    // node-pty's only sign of it is a session that exits at once. A path is
+    // made absolute, since sessions start in other folders.
+    if (command.includes('/')) {
+      if (!runnable(resolve(command))) die(`${resolve(command)} is not an executable file`)
+      pi = { command: resolve(command), args }
+    } else {
+      if (!process.env.PATH?.split(delimiter).some(dir => runnable(join(dir, command)))) {
+        die(`${command} is not on PATH${command === 'pi'
+          ? ' -- install it: npm install -g @earendil-works/pi-coding-agent, or serve --no-pi for terminals only' : ''}`)
+      }
+      pi = { command, args }
+    }
+  }
 
-    # Empty unless a name was given, so the flag is absent rather than blank.
-    host_args=()
-    [[ -n "$hostname" ]] && host_args=(--hostname "$hostname")
-    server_args=(--port "$port" ${cap:+--cap "$cap"} --bind "$bind" --theme "$theme"
-      ${scrollback:+--scrollback "$scrollback"} --new-dir "$newdir"
-      ${no_pi:+--no-pi} ${no_sign_in:+--no-sign-in} ${host_args[@]+"${host_args[@]}"})
+  const quickTunnel = values['quick-tunnel']
+  if (quickTunnel) {
+    if (hostname) usageError('--quick-tunnel picks its own hostname; drop --hostname (or AFIELD_HOSTNAME)')
+    if (values['no-sign-in']) usageError('--quick-tunnel puts this on the internet, so it needs the sign-in key')
+    if (!(bind === 'localhost' || bind === '::1' || bind.startsWith('127.'))) usageError('--quick-tunnel needs a loopback --bind')
+  }
 
-    exec node server/cli.js "${server_args[@]}" -- "$@"
-    ;;
-  sessions)
-    [[ $# -eq 0 ]] || usage_error "sessions takes no arguments"
-    exec env node -e "import('./server/control.js').then(m => m.sessions('ws://$host:$port'))"
-    ;;
-  end)
-    [[ $# -eq 0 ]] || usage_error "end takes at most one session fragment or number"
-    exec env AFIELD_END_MATCH="$end_match" AFIELD_YES="$yes" node -e \
-      "import('./server/control.js').then(m => m.end('ws://$host:$port', { match: process.env.AFIELD_END_MATCH || undefined, yes: process.env.AFIELD_YES === '1' }))"
-    ;;
-  attach)
-    if [[ "$attach_previous" -eq 1 ]]; then
-      [[ $# -eq 0 ]] || usage_error "attach - takes no session name"
-      exec env node -e \
-        "import('./server/attach.js').then(m => m.attach({ url: 'ws://$host:$port/ws', previous: true }))"
-    fi
-    [[ $# -le 1 ]] || usage_error "attach takes at most one session fragment or number"
-    # An optional name or path fragment picks which of the server's sessions to
-    # join, the same way the phone's own menu lists them; bare `attach` prompts
-    # when more than one matches. Passed through the environment, not baked
-    # into the -e source below, since it is arbitrary text you typed.
-    exec env AFIELD_ATTACH_MATCH="${1:-}" node -e \
-      "import('./server/attach.js').then(m => m.attach({ url: 'ws://$host:$port/ws', match: process.env.AFIELD_ATTACH_MATCH || undefined }))"
-    ;;
-  new)
-    [[ $# -eq 0 ]] || usage_error "new takes no arguments"
-    exec env AFIELD_NEW_CWD="$caller_cwd" node -e \
-      "import('./server/control.js').then(async m => { const started = await m.start('ws://$host:$port', { cwd: process.env.AFIELD_NEW_CWD, kind: '$kind' || undefined }); if (started) { const { attach } = await import('./server/attach.js'); await attach({ url: started.wsUrl, session: started.processId }) } })"
-    ;;
-  set-key)
-    [[ $# -eq 0 ]] || usage_error "set-key takes no arguments"
-    read -rsp "New sign-in key (not shown): " new_key || true
-    echo
-    [[ -n "${new_key//[[:space:]-]/}" ]] || die "the key cannot be empty"
-    key_file="${XDG_CONFIG_HOME:-$HOME/.config}/afield/key"
-    (umask 077 && mkdir -p "${key_file%/*}" && printf '%s\n' "$new_key" > "$key_file")
-    echo "Saved in $key_file. Restart serve to use it; that signs every device out."
-    ;;
-esac
+  return {
+    port,
+    bind,
+    hostname,
+    quickTunnel,
+    cap,
+    theme,
+    scrollback,
+    newDir,
+    signIn: !values['no-sign-in'],
+    pi,
+    shell,
+  }
+}
+
+function runnable(path) {
+  try {
+    accessSync(path, constants.X_OK)
+  } catch {
+    return false
+  }
+  return statSync(path).isFile()
+}
+
+/** One line from stdin, not echoed when it is a terminal. */
+async function readHidden(prompt) {
+  process.stdout.write(prompt)
+  const tty = process.stdin.isTTY
+  const echo = on => execFileSync('stty', [on ? 'echo' : '-echo'], { stdio: 'inherit' })
+  if (tty) {
+    echo(false)
+    // Ctrl-C would otherwise leave the terminal not echoing.
+    process.once('SIGINT', () => { echo(true); process.stdout.write('\n'); process.exit(130) })
+  }
+  try {
+    for await (const line of createInterface({ input: process.stdin })) return line
+    return ''
+  } finally {
+    if (tty) echo(true)
+    process.stdout.write('\n')
+  }
+}

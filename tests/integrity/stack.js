@@ -23,7 +23,7 @@ export async function startStack({ command }) {
   // A short history, so a joining viewer's snapshot never reaches back past
   // what the previous viewer saw: loss.test.js asserts that each join opens
   // after the last one ended.
-  const server = spawn('node', ['server/cli.js', '--port', '0', '--scrollback', '1000', '--no-sign-in', '--', command], {
+  const server = spawn('node', ['afield', '--port', '0', '--scrollback', '1000', '--no-sign-in', '--', command], {
     stdio: ['ignore', 'pipe', 'inherit'],
     env: { ...process.env, PI_CODING_AGENT_SESSION_DIR: sessionDir },
   })
@@ -38,6 +38,6 @@ export async function startStack({ command }) {
   })
   return {
     url: `ws://127.0.0.1:${port}/ws?session=${id}`,
-    stop() { server.kill('SIGKILL'); rm(root, { recursive: true, force: true }).catch(() => {}) },
+    stop() { server.kill('SIGTERM'); rm(root, { recursive: true, force: true }).catch(() => {}) },
   }
 }

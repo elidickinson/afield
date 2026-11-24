@@ -3,12 +3,14 @@
 // prompt. The list this shows is exactly what the phone's menu shows, since
 // both read `GET /places`.
 import { createInterface } from 'node:readline/promises'
+import { keyPath } from './auth.js'
 
 // A url the supervisor answers over http: the same endpoint is reached by ws,
 // wss, http and https depending on how the caller was told about it.
 export const baseUrl = url => {
   const target = new URL(url)
-  target.protocol = target.protocol === 'wss:' ? 'https:' : 'http:'
+  if (target.protocol === 'ws:') target.protocol = 'http:'
+  else if (target.protocol === 'wss:') target.protocol = 'https:'
   return target
 }
 
@@ -89,6 +91,54 @@ export const pickTarget = async (rows, match, prompt = 'which session?') => {
   return await pickFrom(rows, { ask, out: console.error })
 }
 
+/** `GET /places`, with optional query params. Returns the parsed body, or null
+ *  after reporting why the supervisor could not be read. */
+export const fetchPlaces = async (url, { headers, params = {}, prefix = '', onNoServer } = {}) => {
+  const target = new URL('/places', baseUrl(url))
+  for (const [k, v] of Object.entries(params)) target.searchParams.set(k, v)
+  const res = await fetch(target, { headers }).catch(() => null)
+  if (!res) {
+    if (onNoServer) onNoServer()
+    else console.error(`${prefix}could not reach the server`)
+    return null
+  }
+  if (!res.ok) {
+    console.error(res.status === 401
+      ? `${prefix}the server's sign-in key is not the one at ${keyPath()}`
+      : `${prefix}could not list sessions (HTTP ${res.status})`)
+    return null
+  }
+  return res.json()
+}
+
+/** Confirm (unless `yes`) and end one running terminal. True once it is gone. */
+export const deleteTerminal = async (url, target, { headers, yes = false, confirm = ask } = {}) => {
+  const name = target.label || target.name
+  if (!yes) {
+    const answer = (await confirm(`end "${name}"? [y/N] `)).trim().toLowerCase()
+    if (answer !== 'y' && answer !== 'yes') {
+      console.error('left it running')
+      return false
+    }
+  }
+  const res = await fetch(new URL(`/terminal?process=${encodeURIComponent(target.processId)}`, baseUrl(url)), {
+    method: 'DELETE',
+    headers,
+  }).catch(() => null)
+  if (!res) {
+    console.error('could not reach the server')
+    return false
+  }
+  if (!res.ok && res.status !== 404) {
+    console.error(`could not end it (HTTP ${res.status})`)
+    return false
+  }
+  console.error(res.status === 404
+    ? 'it was already gone (nothing was running under that name)'
+    : `ended: ${name}`)
+  return true
+}
+
 /**
  * The move a full pool forces: end one running session so the refused action
  * can go through. Offers what is up in the order the server gives them up,
@@ -96,44 +146,18 @@ export const pickTarget = async (rows, match, prompt = 'which session?') => {
  * gone, false when nothing was picked, confirmed or ended.
  */
 export const endOne = async (url, headers, confirm = ask) => {
-  const res = await fetch(new URL('/places?running=1', baseUrl(url)), { headers }).catch(() => null)
-  if (!res) {
-    console.error('could not reach the server')
-    return false
-  }
-  if (!res.ok) {
-    console.error(`could not list sessions (HTTP ${res.status})`)
-    return false
-  }
-  const { sessions } = await res.json()
-  if (sessions.length === 0) {
+  const data = await fetchPlaces(url, { headers, params: { running: '1' } })
+  if (!data) return false
+  if (data.sessions.length === 0) {
     console.error('nothing is running to end')
     return false
   }
-  const target = await pickTarget(sessions, null, 'which session to end?')
+  const target = await pickTarget(data.sessions, null, 'which session to end?')
   if (!target) {
     console.error('left it running')
     return false
   }
-  const answer = (await confirm(`end "${target.label || target.name}"? [y/N] `)).trim().toLowerCase()
-  if (answer !== 'y' && answer !== 'yes') {
-    console.error('left it running')
-    return false
-  }
-  const del = await fetch(new URL(`/terminal?process=${encodeURIComponent(target.processId)}`, baseUrl(url)), {
-    method: 'DELETE',
-    headers,
-  }).catch(() => null)
-  if (!del) {
-    console.error('could not reach the server')
-    return false
-  }
-  if (!del.ok && del.status !== 404) {
-    console.error(`could not end it (HTTP ${del.status})`)
-    return false
-  }
-  console.error(`ended: ${target.label || target.name}`)
-  return true
+  return deleteTerminal(url, target, { headers, confirm })
 }
 
 /**

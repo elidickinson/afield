@@ -11,7 +11,7 @@ test('a viewer loaded from the address it connects to is allowed', () => {
   assert.ok(check('http://127.0.0.1:7681', '127.0.0.1:7681'))
   assert.ok(check('http://localhost:7681', 'localhost:7681'))
   assert.ok(check('http://[::1]:7681', '[::1]:7681'))
-  assert.ok(check('http://192.168.1.4:7681', '192.168.1.4:7681'), '--lan')
+  assert.ok(check('http://192.168.1.4:7681', '192.168.1.4:7681'), '--bind 0.0.0.0')
 })
 
 test('a page on another site is refused', () => {

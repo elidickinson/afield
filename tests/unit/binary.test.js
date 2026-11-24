@@ -1,8 +1,9 @@
-// The real bin script: option parsing, the cwd it captures before cd'ing into
-// the checkout, and the verb dispatch it execs. Bounded runs — these fail or
-// refuse before anything attaches, so they need no pty.
-import test from 'node:test'
+// The real bin script: option parsing, the checks serve makes before starting,
+// and the commands it runs. Bounded runs -- each fails, refuses, or is stopped
+// once its output matches -- so they need no pty.
+import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,74 +12,62 @@ import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 
 const bin = fileURLToPath(new URL('../../afield', import.meta.url))
+// Where serve keeps its key in these runs, rather than the real config folder.
+const config = await mkdtemp(join(tmpdir(), 'afield-bin-config-'))
+after(() => rm(config, { recursive: true, force: true }))
 
-const run = (args, cwd, port = '1', env = {}, input) => new Promise(resolve => {
-  const child = spawn('bash', [bin, ...args], {
+// Port 1 on loopback refuses fast: nothing listens there, which is the
+// no-server case the client commands are meant to answer plainly.
+// Stopped once the output matches `waitFor`; otherwise left to exit on its own.
+const run = (args, { cwd, port = '1', env = {}, input, waitFor } = {}) => new Promise(resolve => {
+  const child = spawn(process.execPath, [bin, ...args], {
     cwd,
-    // Port 1 on loopback refuses fast: nothing listens there, which is the
-    // no-server case `new` is meant to answer plainly.
-    // No key file, so nothing here signs in or can make one.
-    env: { ...process.env, AFIELD_PORT: port, XDG_CONFIG_HOME: '/nonexistent', ...env },
+    env: { ...process.env, AFIELD_PORT: port, XDG_CONFIG_HOME: config, ...env },
     stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
   })
   child.stdin?.end(input)
   let output = ''
-  child.stdout.on('data', d => { output += d })
-  child.stderr.on('data', d => { output += d })
+  const read = d => { output += d; if (waitFor?.test(output)) child.kill() }
+  child.stdout.on('data', read)
+  child.stderr.on('data', read)
   child.on('close', code => resolve({ code, output }))
 })
 
-test('unknown commands are reported instead of treated as sessions arguments', async () => {
-  for (const args of [['unknown'], ['--port', '1', 'unknown'], ['--', 'unknown']]) {
-    const { code, output } = await run(args)
-    assert.equal(code, 2)
-    assert.equal(output, 'afield: unknown command: unknown\n')
+const scratchDir = async () => realpath(await mkdtemp(join(tmpdir(), 'afield-bin-')))
+
+test('an unknown command is reported, and a misplaced one is pointed out', async () => {
+  for (const args of [['unknown'], ['--port', '1', 'unknown']]) {
+    assert.deepEqual(await run(args), { code: 2, output: 'afield: unknown command: unknown\n' })
   }
+  assert.deepEqual(await run(['--port', '1', 'sessions']),
+    { code: 2, output: 'afield: the command goes first: afield sessions ...\n' })
 })
 
-test('resume is an alias for attach', async () => {
-  for (const args of [['resume'], ['resume', 'project'], ['--port', '1', 'resume']]) {
-    const { code, output } = await run(args)
-    assert.equal(code, 2)
-    assert.match(output, /attach: not a terminal/)
-  }
-  const { code, output } = await run(['resume', '-', 'extra'])
+test('commands refuse arguments and options that are not theirs', async () => {
+  assert.deepEqual(await run(['sessions', 'extra']), { code: 2, output: 'afield: sessions takes no arguments\n' })
+  assert.deepEqual(await run(['attach', '-', 'extra']), { code: 2, output: 'afield: attach takes at most one name\n' })
+  assert.deepEqual(await run(['new', '--', 'pi']), { code: 2, output: 'afield: only serve runs a program (after --)\n' })
+  const { code, output } = await run(['new', '--no-pi'])
   assert.equal(code, 2)
-  assert.equal(output, 'afield: attach - takes no session name\n')
+  assert.match(output, /--no-pi/)
 })
 
-test('explicit sessions still rejects arguments', async () => {
-  const { code, output } = await run(['sessions', 'extra'])
-  assert.equal(code, 2)
-  assert.equal(output, 'afield: sessions takes no arguments\n')
-})
-
-test('bare afield lists sessions when a server answers, unless given an option only serve reads', async () => {
-  const server = createServer((req, res) => res.end(JSON.stringify({ sessions: [] })))
-  try {
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-    const port = String(server.address().port)
-    assert.equal((await run([], undefined, port)).output, 'nothing is running\n')
-    // With no $SHELL a --no-pi server refuses at once: proof it was asked to serve.
-    assert.match((await run(['--no-pi'], undefined, port, { SHELL: '' })).output, /no \$SHELL/)
-  } finally {
-    server.close()
+test('attach, by name or as -, needs a terminal', async () => {
+  for (const args of [['attach'], ['attach', 'project'], ['attach', '-']]) {
+    const { code, output } = await run(args, { env: { HOME: config } })
+    assert.match(output, /attach: (not a terminal|no previous session)/)
+    assert.notEqual(code, 0)
   }
 })
 
 test('new refuses with how to start the server when none answers', async () => {
-  const scratch = await mkdtemp(join(tmpdir(), 'afield-bin-'))
-  try {
-    const { code, output } = await run(['new'], scratch)
-    assert.equal(code, 0)
-    assert.match(output, /server not started; run afield serve/)
-  } finally {
-    await rm(scratch, { recursive: true, force: true })
-  }
+  const { code, output } = await run(['new'])
+  assert.equal(code, 0)
+  assert.match(output, /server not started; run afield serve/)
 })
 
-test('new attaches to the session it starts', async () => {
-  const scratch = await mkdtemp(join(tmpdir(), 'afield-bin-'))
+test('new starts a session in the folder it was run in and attaches to it', async () => {
+  const scratch = await scratchDir()
   let startedIn, kind
   const server = createServer(async (req, res) => {
     res.setHeader('content-type', 'application/json')
@@ -91,58 +80,108 @@ test('new attaches to the session it starts', async () => {
   })
   try {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-    const { code, output } = await run(['new', '--shell'], scratch, String(server.address().port))
-    assert.equal(startedIn, await realpath(scratch))
+    const { code, output } = await run(['new', '--shell'], { cwd: scratch, port: String(server.address().port) })
+    assert.equal(startedIn, scratch)
     assert.equal(kind, 'shell')
     assert.equal(code, 2)
     assert.match(output, /attach: not a terminal/)
-    assert.doesNotMatch(output, /TypeError/)
   } finally {
     server.close()
     await rm(scratch, { recursive: true, force: true })
   }
 })
 
-test('serve checks a pi given as a path, from the folder it was run in', async () => {
-  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'afield-bin-')))
+test('bare afield serves; the program\'s own flags after -- are not ours', async () => {
+  const { code, output } = await run(['--port', '0', '--', 'sleep', '30', '--cap', '0'], { waitFor: /listening/ })
+  assert.match(output, /listening/)
+  assert.equal(code, 0)
+})
+
+test('serving on a port in use points at afield sessions', async () => {
+  const server = createServer()
   try {
-    const { code, output } = await run(['serve', './missing'], scratch)
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    const { code, output } = await run(['--no-sign-in', '--', 'true'], { port: String(server.address().port) })
     assert.equal(code, 1)
-    assert.equal(output, `afield: ${scratch}/./missing is not an executable file\n`)
+    assert.match(output, /already in use\n.*afield sessions --port/)
+  } finally {
+    server.close()
+  }
+})
+
+test('serve makes a key and prints it, with the link that signs in with it', async () => {
+  const { output } = await run(['serve', '--port', '0', '--', 'true'], { waitFor: /login\?key=\S+\n/ })
+  const key = (await readFile(join(config, 'afield', 'key'), 'utf8')).trim()
+  assert.match(output, new RegExp(`sign-in key: ${key}\n`))
+  assert.match(output, new RegExp(`http://127\\.0\\.0\\.1:\\d+/login\\?key=${key}\n`))
+})
+
+test('--no-sign-in makes no key', async () => {
+  const empty = await mkdtemp(join(tmpdir(), 'afield-bin-'))
+  try {
+    const { output } = await run(['--port', '0', '--no-sign-in', '--', 'true'],
+      { waitFor: /listening/, env: { XDG_CONFIG_HOME: empty } })
+    assert.match(output, /listening/)
+    assert.ok(!existsSync(join(empty, 'afield', 'key')))
+  } finally {
+    await rm(empty, { recursive: true, force: true })
+  }
+})
+
+test('serve checks a program given as a path, from the folder it was run in', async () => {
+  const scratch = await scratchDir()
+  try {
+    assert.deepEqual(await run(['serve', '--', './missing'], { cwd: scratch }),
+      { code: 1, output: `afield: ${scratch}/missing is not an executable file\n` })
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
 })
 
-test('serve --no-pi hands the server --no-pi and no command', async () => {
-  // With no $SHELL the server refuses at once: proof it was told --no-pi and
-  // given no pi, without anything left listening.
-  const { code, output } = await run(['serve', '--no-pi'], undefined, '1', { SHELL: '' })
-  assert.equal(code, 2)
-  assert.match(output, /no \$SHELL/)
+test('serve says how to install pi when it is not on PATH', async () => {
+  const { code, output } = await run(['serve'], { env: { PATH: '/nonexistent' } })
+  assert.equal(code, 1)
+  assert.match(output, /pi is not on PATH -- install it/)
+})
+
+test('--no-pi serves terminals alone, needs a $SHELL, and takes no program', async () => {
+  assert.match((await run(['--port', '0', '--no-pi'], { waitFor: /listening/, env: { SHELL: '/bin/sh' } })).output, /listening/)
+  assert.deepEqual(await run(['--no-pi'], { env: { SHELL: '' } }),
+    { code: 2, output: 'afield: --no-pi leaves only terminals, and there is no $SHELL for them to run\n' })
+  assert.deepEqual(await run(['--no-pi', '--', 'pi']), { code: 2, output: 'afield: --no-pi takes no program\n' })
+})
+
+test('numbers that are not whole, and options missing their value, are refused', async () => {
+  for (const [args, flag] of [[['--scrollback', 'lots'], /--scrollback/], [['--cap', '--', 'true'], /--cap/], [['sessions', '--port', 'x'], /--port/]]) {
+    const { code, output } = await run(args)
+    assert.equal(code, 2)
+    assert.match(output, flag)
+  }
+})
+
+test('--quick-tunnel refuses what would conflict with it or leave it unsafe', async () => {
+  for (const [args, env, said] of [
+    [['--hostname', 'pi.example.com'], {}, /drop --hostname/],
+    [[], { AFIELD_HOSTNAME: 'pi.example.com' }, /drop --hostname/],
+    [['--no-sign-in'], {}, /needs the sign-in key/],
+    [['--bind', '0.0.0.0'], {}, /loopback --bind/],
+  ]) {
+    const { code, output } = await run(['--quick-tunnel', ...args, '--', 'true'], { env })
+    assert.equal(code, 2)
+    assert.match(output, said)
+  }
 })
 
 test('set-key saves the key typed, readable only by this user, and refuses an empty one', async () => {
-  const config = await mkdtemp(join(tmpdir(), 'afield-bin-'))
+  const keys = await mkdtemp(join(tmpdir(), 'afield-bin-'))
   try {
-    const key = join(config, 'afield', 'key')
-    assert.match((await run(['set-key'], undefined, '1', { XDG_CONFIG_HOME: config }, ' - \n')).output, /cannot be empty/)
-    const { code } = await run(['set-key'], undefined, '1', { XDG_CONFIG_HOME: config }, 'correct horse\n')
+    const key = join(keys, 'afield', 'key')
+    assert.match((await run(['set-key'], { env: { XDG_CONFIG_HOME: keys }, input: ' - \n' })).output, /cannot be empty/)
+    const { code } = await run(['set-key'], { env: { XDG_CONFIG_HOME: keys }, input: 'correct horse\n' })
     assert.equal(code, 0)
     assert.equal(await readFile(key, 'utf8'), 'correct horse\n')
     assert.equal((await stat(key)).mode & 0o777, 0o600)
   } finally {
-    await rm(config, { recursive: true, force: true })
-  }
-})
-
-test('new takes no arguments', async () => {
-  const scratch = await mkdtemp(join(tmpdir(), 'afield-bin-'))
-  try {
-    const { code, output } = await run(['new', 'extra'], scratch)
-    assert.equal(code, 2)
-    assert.match(output, /new takes no arguments/)
-  } finally {
-    await rm(scratch, { recursive: true, force: true })
+    await rm(keys, { recursive: true, force: true })
   }
 })

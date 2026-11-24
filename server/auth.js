@@ -63,6 +63,15 @@ export function ensureKey() {
   return key
 }
 
+/** Saves a key picked with `afield set-key`, readable only by this user.
+ *  False, and nothing saved, when it has nothing in it but spaces and dashes. */
+export function saveKey(key) {
+  if (!normalize(key)) return false
+  mkdirSync(dirname(keyPath()), { recursive: true, mode: 0o700 })
+  writeFileSync(keyPath(), `${key}\n`, { mode: 0o600 })
+  return true
+}
+
 /** Request headers that sign in as this user, for the CLI commands. */
 export function keyHeaders() {
   const key = readKey()

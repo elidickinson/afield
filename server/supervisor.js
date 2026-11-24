@@ -8,7 +8,8 @@
 // while `/ws?session=<id>&cwd=<path>` opens a saved conversation.
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { mkdtempSync } from 'node:fs'
+import { readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { WebSocket, WebSocketServer } from 'ws'
@@ -50,13 +51,17 @@ const connectChild = (socketPath, readyMs) => new Promise((resolveConn, rejectCo
   attempt()
 })
 
-export function createSupervisor({ port, bind, hostname, key, pi, shell, cliPath, sessionDir = PI_SESSIONS, socketDir = tmpdir(), cap, theme = 'dark', scrollback = DEFAULT_SCROLLBACK, newDir, pingMs = 30_000, childReadyMs = CHILD_READY_MS, onListen, onExit }) {
+export function createSupervisor({ port, bind, hostname, key, pi, shell, sessionMain, sessionDir = PI_SESSIONS, cap, theme = 'dark', scrollback = DEFAULT_SCROLLBACK, newDir, pingMs = 30_000, childReadyMs = CHILD_READY_MS, onListen, onExit }) {
   const auth = new Auth(key)
-  const registry = new Registry({ cliPath, pi, shell, socketDir, cap, scrollback })
+  // A fresh private directory for session sockets, removed by close(): they
+  // must not land in the shared tmpdir under a guessable name, where any local
+  // user could squat on one and answer a join in our place.
+  const socketDir = mkdtempSync(join(tmpdir(), 'afield-sock-'))
+  const registry = new Registry({ sessionMain, pi, shell, socketDir, cap, scrollback })
   // Without pi there are no conversations to list or open, wherever pi once kept them.
   const store = pi ? sessionDir : null
   // Where a brand-new session starts: given, or the folder this run was
-  // launched from (see cli.js, which pins it before anything can chdir away).
+  // launched from.
   const defaultDir = newDir ?? process.cwd()
 
   // How many viewers are on a live child: "2 watching" on a row says the
@@ -286,8 +291,8 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, cliPath
   wss.on('error', err => {
     console.error(err.code === 'EADDRINUSE'
       ? `server: port ${port} is already in use\n` +
-        `  if that is another afield:  afield --port ${port} attach\n` +
-        `  if it is something else:        serve on another --port`
+        `  if that is another afield:  afield sessions --port ${port}\n` +
+        `  if it is something else:     afield serve --port N`
       : `server: cannot listen on ${bind}:${port}: ${err.message}`)
     onExit?.({ exitCode: 1, signal: 0 })
   })
@@ -393,11 +398,13 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, cliPath
   }, pingMs)
   ping.unref()
 
-  http.listen(port, bind, () => onListen?.({ port: http.address().port, bind }))
+  http.listen(port, bind, () => onListen?.({ port: http.address().port, address: http.address().address }))
 
   return {
     http,
     registry,
+    // For a name only known after listening: a quick tunnel's.
+    setHostname(name) { hostname = name },
     async close() {
       clearInterval(ping)
       // Stop listening first. A phone retrying while the children die would
@@ -411,6 +418,7 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, cliPath
       await registry.endAll()
       wss.close()
       await closed
+      await rm(socketDir, { recursive: true, force: true })
     },
   }
 }

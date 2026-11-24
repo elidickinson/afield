@@ -98,7 +98,8 @@ export const test = base.extend({
         current = await serve({ port: current.port, signIn, scrollback, store })
       },
     })
-    current.proc.kill('SIGKILL')
+    // Not SIGKILL: the server removes its socket directory on the way out.
+    current.proc.kill('SIGTERM')
   },
   baseURL: async ({ server }, use) => use(server.url),
 })
@@ -107,7 +108,7 @@ const serve = async ({ port, signIn, scrollback, store }) => {
   // A small pinned pool: the pool-full tests fill it in five starts and never
   // depend on the product's default cap.
   const proc = spawn('node',
-    ['server/cli.js', '--port', String(port), '--cap', '6', ...(signIn ? [] : ['--no-sign-in']), ...(scrollback ? ['--scrollback', String(scrollback)] : []), '--', 'tests/fixtures/fake-pi.js'],
+    ['afield', '--port', String(port), '--cap', '6', ...(signIn ? [] : ['--no-sign-in']), ...(scrollback ? ['--scrollback', String(scrollback)] : []), '--', 'tests/fixtures/fake-pi.js'],
     {
       stdio: ['ignore', 'pipe', 'inherit'],
       env: {

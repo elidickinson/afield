@@ -13,7 +13,6 @@ import { WebSocket } from 'ws'
 import { createSupervisor } from '../../server/supervisor.js'
 import { until } from '../until.js'
 
-const cliPath = fileURLToPath(new URL('../../server/cli.js', import.meta.url))
 const fakePi = fileURLToPath(new URL('../fixtures/fake-pi.js', import.meta.url))
 const fakeShell = fileURLToPath(new URL('../fixtures/fake-shell.sh', import.meta.url))
 
@@ -37,10 +36,9 @@ const storeFor = async entries => {
   }
 }
 
-const start = async ({ sessionDir, cap, socketDir, command = fakePi, args = [], shell, noPi, pingMs, childReadyMs, cli = cliPath, key, theme }) => {
+const start = async ({ sessionDir, cap, command = fakePi, args = [], shell, noPi, pingMs, childReadyMs, cli, key, theme }) => {
   const supervisor = createSupervisor({
-    port: 0, bind: '127.0.0.1', pi: noPi ? undefined : { command, args }, shell, cliPath: cli, sessionDir, cap, pingMs, childReadyMs, key, theme,
-    socketDir: socketDir ?? await mkdtemp(pathJoin(tmpdir(), 'afield-sock-')),
+    port: 0, bind: '127.0.0.1', pi: noPi ? undefined : { command, args }, shell, sessionMain: cli, sessionDir, cap, pingMs, childReadyMs, key, theme,
   })
   await new Promise(r => supervisor.http.on('listening', r))
   const { port } = supervisor.http.address()

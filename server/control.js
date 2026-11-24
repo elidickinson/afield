@@ -2,24 +2,21 @@
 // act on it, signed in with the same key the phone and attach use. A server that is
 // not answering is an answer, not an error: say how to start one and leave.
 
-import { keyHeaders, keyPath } from './auth.js'
-import { ask, baseUrl, endOne, pickTarget, placeRow } from './picker.js'
+import { keyHeaders } from './auth.js'
+import { ask, baseUrl, deleteTerminal, endOne, fetchPlaces, pickTarget, placeRow } from './picker.js'
 
-/** The listed sessions and request headers, or null when no server answers. */
-const reach = async url => {
+/** The listed sessions and request headers, or null when the server cannot be read. */
+const reach = async (url, prefix = '') => {
   const headers = keyHeaders()
-  const res = await fetch(new URL('/places', baseUrl(url)), { headers }).catch(() => null)
-  if (!res) return null
-  if (!res.ok) return { status: res.status }
-  return { data: await res.json(), headers }
+  const data = await fetchPlaces(url, { headers, prefix, onNoServer: () => noServer(url) })
+  return data && { data, headers }
 }
 
 /** `afield sessions` — the sessions actually running, with ● and a count.
  *  Transcript history is the picker's business; this is what is live now. */
 export async function sessions(url) {
   const result = await reach(url)
-  if (!result) return noServer(url)
-  if (result.status) return console.error(`could not list sessions (HTTP ${result.status})`)
+  if (!result) return
   const live = result.data.sessions.filter(s => s.running)
   if (live.length === 0) return console.error('nothing is running')
   live.forEach((s, i) => console.log(placeRow(s, i + 1)))
@@ -30,11 +27,8 @@ export async function sessions(url) {
  *  not. `attach` joins what exists; this starts one — in any directory the
  *  supervisor can see, since a joined session is a full bash prompt either way. */
 export async function start(url, { cwd, kind, confirm = ask }) {
-  const result = await reach(url)
-  if (!result) return noServer(url)
-  if (result.status) return console.error(result.status === 401
-    ? `new: the server's sign-in key is not the one at ${keyPath()}`
-    : `new: could not reach the server (HTTP ${result.status})`)
+  const result = await reach(url, 'new: ')
+  if (!result) return
   const post = () => fetch(new URL('/start', baseUrl(url)), {
     method: 'POST',
     headers: { ...result.headers, 'content-type': 'application/json' },
@@ -59,27 +53,13 @@ export async function start(url, { cwd, kind, confirm = ask }) {
 /** `afield end [fragment|n]` — end a running session for good, confirmed once. */
 export async function end(url, { match, yes = false }) {
   const result = await reach(url)
-  if (!result) return noServer(url)
-  if (result.status) return console.error(`could not list sessions (HTTP ${result.status})`)
-  const { data, headers } = result
-  const running = data.sessions.filter(s => s.running)
+  if (!result) return
+  const running = result.data.sessions.filter(s => s.running)
   if (running.length === 0) return console.error('nothing is running')
 
   const target = await pickTarget(running, match)
   if (!target) return
-
-  if (!yes) {
-    const answer = (await ask(`end "${target.label || target.name}"? [y/N] `)).trim().toLowerCase()
-    if (answer !== 'y' && answer !== 'yes') return console.error('left it running')
-  }
-  const res = await fetch(new URL(`/terminal?process=${encodeURIComponent(target.processId)}`, baseUrl(url)), {
-    method: 'DELETE',
-    headers,
-  }).catch(() => null)
-  if (!res) return console.error('could not reach the server')
-  console.error(res.ok ? `ended: ${target.label || target.name}`
-    : res.status === 404 ? 'it was already gone (nothing was running under that name)'
-    : `could not end it (HTTP ${res.status})`)
+  await deleteTerminal(url, target, { headers: result.headers, yes })
 }
 
 const noServer = url => console.error(`server not started; run afield serve (connects to ${url})`)

@@ -26,7 +26,7 @@ export const test = base.extend({
     writeFileSync(join(sessionDir, `${randomUUID()}.jsonl`),
       `${JSON.stringify({ type: 'session', version: 3, id: randomUUID(), cwd: process.cwd() })}\n`)
     const server = spawn('node', [
-      'server/cli.js', '--port', '0', '--no-sign-in',
+      'afield', '--port', '0', '--no-sign-in',
       '--', 'pi',
       '-ne', '--offline', '--no-session', '--no-builtin-tools', '--no-skills',
       '--no-prompt-templates', '--no-themes', '--no-context-files', '--no-approve',
@@ -51,7 +51,7 @@ export const test = base.extend({
       })
       await use(`http://127.0.0.1:${port}`)
     } finally {
-      server.kill('SIGKILL')
+      server.kill('SIGTERM')
       rmSync(agentDir, { recursive: true, force: true })
       rmSync(sessionDir, { recursive: true, force: true })
     }

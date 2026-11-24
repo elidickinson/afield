@@ -1,11 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { indexArgument, matching, pickFrom, placeRow } from '../../server/picker.js'
+import { baseUrl, indexArgument, matching, pickFrom, placeRow } from '../../server/picker.js'
 import { resolveSession } from '../../server/attach.js'
 const places = [
   { id: 'alpha-id', name: 'alpha', label: 'Alpha conversation', path: '/work/alpha' },
   { id: 'beta-id', name: 'beta', label: 'Beta conversation', path: '/work/beta' },
 ]
+
+test('baseUrl maps WebSocket schemes to HTTP without downgrading HTTPS', () => {
+  for (const [scheme, expected] of [['ws:', 'http:'], ['wss:', 'https:'], ['http:', 'http:'], ['https:', 'https:']]) {
+    assert.equal(baseUrl(`${scheme}//example.com`).protocol, expected)
+  }
+})
 
 test('placeRow numbers and marks a session, pads its label, and shows viewers and age', () => {
   const at = Date.now() - 2 * 60_000

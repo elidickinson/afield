@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { WebSocket } from 'ws'
 import { createSupervisor } from '../../server/supervisor.js'
 import { until as poll } from '../until.js'
@@ -28,9 +27,7 @@ test('pi /new and resume change conversation without changing the running termin
   const root = await mkdtemp(join(tmpdir(), 'afield-switch-'))
   const cwd = await realpath(root)
   const sessionDir = join(root, 'sessions')
-  const socketDir = join(root, 'sockets')
   await mkdir(sessionDir)
-  await mkdir(socketDir)
   const id = randomUUID()
   await writeFile(join(sessionDir, `${id}.jsonl`), `${JSON.stringify({ type: 'session', version: 3, id, cwd })}\n`)
   const saved = {
@@ -42,13 +39,12 @@ test('pi /new and resume change conversation without changing the running termin
   process.env.PI_CODING_AGENT_DIR = join(root, 'agent')
   process.env.PI_OFFLINE = '1'
   const supervisor = createSupervisor({
-    port: 0, bind: '127.0.0.1', socketDir, sessionDir, newDir: root,
+    port: 0, bind: '127.0.0.1', sessionDir, newDir: root,
     pi: {
       command: process.env.AFIELD_PI ?? 'pi',
       args: ['-ne', '--offline', '--no-builtin-tools', '--no-skills', '--no-prompt-templates',
         '--no-themes', '--no-context-files', '--no-approve', '-e', resolve('tests/real-pi/fixture-extension.ts')],
     },
-    cliPath: fileURLToPath(new URL('../../server/cli.js', import.meta.url)),
   })
   const viewers = []
   try {

@@ -13,7 +13,6 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Registry } from '../../server/registry.js'
 
-const cliPath = fileURLToPath(new URL('../../server/cli.js', import.meta.url))
 const fakePi = fileURLToPath(new URL('../fixtures/fake-pi.js', import.meta.url))
 
 test('a spawn that fails outright keeps nothing behind', async () => {
@@ -25,7 +24,7 @@ test('a spawn that fails outright keeps nothing behind', async () => {
   try {
     // A command line longer than the OS will exec is refused by spawn()
     // itself, with no process and no exit to come.
-    const registry = new Registry({ cliPath: join(socketDir, 'x'.repeat(2 * 1024 * 1024)), pi: { command: 'nothing', args: [] }, socketDir })
+    const registry = new Registry({ sessionMain: join(socketDir, 'x'.repeat(2 * 1024 * 1024)), pi: { command: 'nothing', args: [] }, socketDir })
     await assert.rejects(registry.start('some-conversation', socketDir), { syscall: 'spawn' })
     assert.deepEqual(registry.running(), [])
     assert.deepEqual(await readdir(socketDir), [], 'no identity file left to claim an owner')
@@ -36,7 +35,7 @@ test('a spawn that fails outright keeps nothing behind', async () => {
 
 test('an idle unwatched session still fills the cap', async () => {
   const socketDir = await mkdtemp(join(tmpdir(), 'afield-registry-'))
-  const registry = new Registry({ cliPath, pi: { command: fakePi, args: [] }, socketDir, cap: 1 })
+  const registry = new Registry({ pi: { command: fakePi, args: [] }, socketDir, cap: 1 })
   try {
     const child = await registry.start('first', socketDir)
     assert.equal(child.sockets.length, 0)
@@ -52,7 +51,7 @@ test('a terminal that dies before it can listen is dropped, identity file and al
   try {
     // A cli that cannot be loaded: node starts and dies before listening, so
     // there is no session socket to talk to and no process left in the map.
-    const registry = new Registry({ cliPath: join(socketDir, 'missing-cli.js'), pi: { command: 'nothing', args: [] }, socketDir })
+    const registry = new Registry({ sessionMain: join(socketDir, 'missing-cli.js'), pi: { command: 'nothing', args: [] }, socketDir })
     const child = await registry.start('some-conversation', socketDir)
     await child.gone
     assert.equal(registry.child(child.processId), undefined)

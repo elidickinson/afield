@@ -10,9 +10,9 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { WebSocket } from 'ws'
-import { keyHeaders, keyPath } from './auth.js'
+import { keyHeaders } from './auth.js'
 import { INPUT, RESIZE, OUTPUT, SET_TITLE, SET_SIZE, PROCESS } from './protocol.js'
-import { ask, endOne, indexArgument, matching, pickFrom } from './picker.js'
+import { ask, endOne, fetchPlaces, indexArgument, matching, pickFrom } from './picker.js'
 
 // Ctrl-] detaches, the way telnet and ssh do it. Not Ctrl-\, which pi wants,
 // and not Ctrl-C or Ctrl-Z, which are the whole point of passing through.
@@ -52,23 +52,6 @@ async function readLastSession() {
 
 const rememberSession = place => writeFileSync(LAST_SESSION, JSON.stringify(place), { mode: 0o600 })
 
-// `GET /places`, with optional query params. The parsed body, or null after
-// printing why a listing could not be read.
-async function getPlaces(url, headers, params = {}) {
-  const listUrl = new URL(url)
-  listUrl.protocol = listUrl.protocol === 'wss:' ? 'https:' : 'http:'
-  listUrl.pathname = '/places'
-  for (const [key, value] of Object.entries(params)) listUrl.searchParams.set(key, value)
-  const res = await fetch(listUrl, { headers })
-  if (!res.ok) {
-    // 401 is the common one: a cookie the supervisor no longer honours.
-    console.error(res.status === 401 ? `attach: the server's sign-in key is not the one at ${keyPath()}`
-      : `attach: could not list sessions (HTTP ${res.status})`)
-    return null
-  }
-  return res.json()
-}
-
 /**
  * Which session to join: a running row selected by a bare number, the one a
  * substring of `match` picks out uniquely, or, failing either, a numbered prompt.
@@ -79,7 +62,8 @@ async function getPlaces(url, headers, params = {}) {
 export async function resolveSession(url, { session, match, headers }) {
   if (typeof session === 'string') return { processId: session }
 
-  const { sessions } = await getPlaces(url, headers) ?? {}
+  const places = params => fetchPlaces(url, { headers, params, prefix: 'attach: ' })
+  const { sessions } = await places() ?? {}
   if (!sessions) return null
   if (session) {
     // A remembered session a server restart unlisted is still joinable by its
@@ -90,7 +74,7 @@ export async function resolveSession(url, { session, match, headers }) {
     // this matches the first listed row that happens not to be running.
     const previous = (session.processId && sessions.find(s => s.processId === session.processId))
       ?? sessions.find(s => s.id === session.id && s.cwd === session.cwd)
-      ?? (session.id && await getPlaces(url, headers, { id: session.id }))?.sessions[0]
+      ?? (session.id && await places({ id: session.id }))?.sessions[0]
     if (!previous) console.error('attach: previous conversation is no longer listed')
     return previous ?? null
   }
@@ -114,7 +98,7 @@ export async function resolveSession(url, { session, match, headers }) {
   if (candidates.length === 0) {
     // The listing omits forked sessions, so a fragment can name a session the
     // menu never showed; the server still answers that one, by exact id.
-    const exact = match ? (await getPlaces(url, headers, { id: match }))?.sessions[0] : null
+    const exact = match ? (await places({ id: match }))?.sessions[0] : null
     if (exact) return exact
     console.error(`attach: nothing matches ${JSON.stringify(match)}`)
     return null
