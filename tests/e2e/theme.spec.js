@@ -2,7 +2,7 @@
 // device without a restart (which would kill pi). The switch must repaint the
 // terminal and the chrome around it, survive a reload, and move the sticky
 // marker between the buttons.
-import { test, expect, ready } from './helpers.js'
+import { test, expect, ready, openMenu } from './helpers.js'
 
 const termColor = page => page.evaluate(() => {
   const s = getComputedStyle(document.getElementById('screen'))
@@ -15,11 +15,6 @@ const termColor = page => page.evaluate(() => {
   }
 })
 
-const openMenu = async page => {
-  await page.getByRole('button', { name: 'menu' }).tap()
-  await page.locator('#advanced summary').tap()
-}
-
 test('the default theme is dark, and the light button flips the whole UI, sticks on reload', async ({ page }) => {
   await ready(page)
 
@@ -28,7 +23,7 @@ test('the default theme is dark, and the light button flips the whole UI, sticks
   expect(dark.fg).toBe('rgb(216, 216, 220)')    // --fg
   expect(dark.themeColor).toBe('#0b0b0d')
 
-  await openMenu(page)
+  await openMenu(page, { advanced: true })
   await expect(page.locator('[data-theme="light"]')).toBeVisible()
   // The server default (dark) is the marked choice.
   await expect(page.locator('[data-theme="dark"]')).toHaveClass(/sticky/)

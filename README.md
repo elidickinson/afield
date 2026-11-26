@@ -135,6 +135,10 @@ Drag to scroll. Hold Backspace or an arrow to repeat. `⚡` means connecting or 
 - **Viewers share one terminal size.** The narrowest viewer sets both rows and columns.
 - **Stopping the server ends all sessions.** After a restart, an open page reopens the same conversation, minus any reply in progress.
 
+## Known issues
+
+- **iPhone home-screen app: keyboard covers the terminal instead of shrinking it.** This can happen if the app goes to the background in the middle of a rotation. Rotate the phone again to fix it.
+
 ## Optional pi footer extension
 
 **Elastic footer** replaces pi's footer with one that fits a phone-width terminal. As the screen narrows it drops the cache token counts first, then the token counts, etc. It applies wherever pi runs, not just in afield.

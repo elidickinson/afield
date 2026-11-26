@@ -119,27 +119,24 @@ test('join re-arms a stopped connection for its new destination', () => {
   assert.equal(sock().url, 'ws://new-session/ws')
 })
 
-test('reconnectNow replaces an open socket immediately', () => {
-  const { c, sock } = setup()
-  c.connect({ cols: 50, rows: 30 })
-  sock().open()
-  const old = sock()
-
-  c.reconnectNow()
-  assert.notEqual(sock(), old)
-})
-
-test('reconnectNow opens immediately and invalidates the pending retry', () => {
+test('reconnectNow replaces an open socket and invalidates the pending retry', () => {
   const { c, sock, timers } = setup()
   c.connect({ cols: 50, rows: 30 })
   sock().open()
-  sock().drop()
-  const old = sock()
+  const open = sock()
+
+  c.reconnectNow()
+  assert.notEqual(sock(), open)
+  assert.equal(open.readyState, 3, 'the replaced socket closed')
+
+  const replacement = sock()
+  replacement.open()
+  replacement.drop()
   assert.equal(timers.length, 1)
 
   c.reconnectNow()
   const fresh = sock()
-  assert.notEqual(fresh, old)
+  assert.notEqual(fresh, replacement)
   timers.shift().fn()
   assert.equal(sock(), fresh, 'the cancelled retry did not open a second socket')
 })

@@ -213,7 +213,18 @@ export const fakeViewport = (page, event, values = {}) => page.evaluate(([event,
   target.dispatchEvent(new Event(type))
 }, [event, values])
 
+export const openMenu = async (page, { advanced = false } = {}) => {
+  await page.getByRole('button', { name: 'menu' }).tap()
+  await expect(page.locator('#menu')).toBeVisible()
+  if (advanced) await page.locator('#advanced summary').tap()
+}
+
 export const scrollTop = page => page.evaluate(() => document.getElementById('screen').scrollTop)
+
+export const scrollToBottom = page => page.evaluate(() => {
+  const s = document.getElementById('screen')
+  s.scrollTop = s.scrollHeight
+})
 
 export const distanceFromBottom = page => page.evaluate(() => {
   const s = document.getElementById('screen')
@@ -339,9 +350,9 @@ export const maxHeadShift = trace => {
 // Push real history above the fold. `/lines` makes the fixture scroll a fixed
 // block off the top, so the depth does not depend on the grid or on how many
 // keystrokes survive a busy machine.
-export const fillScrollback = async page => {
+export const fillScrollback = async (page, lines) => {
   const ta = page.locator('#screen textarea')
-  await ta.pressSequentially('/lines')
+  await ta.pressSequentially(lines ? `/lines ${lines}` : '/lines')
   await ta.press('Enter')
   await expect.poll(() => scrollbackCount(page)).toBeGreaterThan(10)
   return settled(page)

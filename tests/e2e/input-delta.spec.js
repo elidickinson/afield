@@ -22,27 +22,26 @@ const setField = (page, text) =>
     ta.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: t }))
   }, text)
 
-const emulateIOS = page => page.addInitScript(() => {
-  Object.defineProperty(navigator, 'userAgent', {
-    configurable: true,
-    value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
-  })
+const emulateNavigator = (page, props) => page.addInitScript(props => {
+  for (const [key, value] of Object.entries(props)) {
+    Object.defineProperty(navigator, key, { configurable: true, value })
+  }
+}, props)
+
+const emulateIOS = page => emulateNavigator(page, {
+  userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
 })
 
-const emulateIPadOS = page => page.addInitScript(() => {
-  Object.defineProperties(navigator, {
-    userAgent: { configurable: true, value: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15' },
-    platform: { configurable: true, value: 'MacIntel' },
-    maxTouchPoints: { configurable: true, value: 5 },
-  })
+const emulateIPadOS = page => emulateNavigator(page, {
+  userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
+  platform: 'MacIntel',
+  maxTouchPoints: 5,
 })
 
-const emulateAndroid = page => page.addInitScript(() => {
-  Object.defineProperties(navigator, {
-    userAgent: { configurable: true, value: 'Mozilla/5.0 (Linux; Android 13; Tablet) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36' },
-    platform: { configurable: true, value: 'Linux armv8l' },
-    maxTouchPoints: { configurable: true, value: 10 },
-  })
+const emulateAndroid = page => emulateNavigator(page, {
+  userAgent: 'Mozilla/5.0 (Linux; Android 13; Tablet) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+  platform: 'Linux armv8l',
+  maxTouchPoints: 10,
 })
 
 // What Gboard sends through Chrome on Android, as captured on a device: no

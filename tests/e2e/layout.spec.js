@@ -1,10 +1,14 @@
 // Geometry: grid sizing, insets, zoom, rotation, and the keyboard.
-import { test, expect, liveRows, ready, settled, fillScrollback, distanceFromBottom, fakeViewport } from './helpers.js'
+import { test, expect, liveRows, ready, openMenu, settled, fillScrollback, distanceFromBottom, fakeViewport } from './helpers.js'
+
+const cellMetrics = page => page.evaluate(() => {
+  const s = getComputedStyle(document.getElementById('screen'))
+  return { cellWidth: window.afield.state.cell.width, padX: parseFloat(s.paddingLeft) + parseFloat(s.paddingRight) }
+})
 
 test('a grid preset resizes the PTY and the client together', async ({ page }) => {
   await ready(page)
-  await page.getByRole('button', { name: 'menu' }).tap()
-  await page.locator('#advanced summary').tap()
+  await openMenu(page, { advanced: true })
   await page.getByRole('button', { name: '120×40' }).tap()
   await expect(page.locator('#screen')).toContainText('120x40')
   expect(await liveRows(page).count()).toBe(40)
@@ -12,8 +16,7 @@ test('a grid preset resizes the PTY and the client together', async ({ page }) =
 
 test('a grid wider than the screen pans horizontally rather than reflowing', async ({ page }) => {
   await ready(page)
-  await page.getByRole('button', { name: 'menu' }).tap()
-  await page.locator('#advanced summary').tap()
+  await openMenu(page, { advanced: true })
   await page.getByRole('button', { name: '160×50' }).tap()
   await page.getByRole('button', { name: 'Done' }).tap()
   // Resizes wait for the output to go quiet, so this cannot be read at once.
@@ -36,8 +39,7 @@ test('zoom changes font size and refits the PTY grid in both directions', async 
     }
   })
   const before = await metrics()
-  await page.getByRole('button', { name: 'menu' }).tap()
-  await page.locator('#advanced summary').tap()
+  await openMenu(page, { advanced: true })
   await page.locator('[data-act="zoom-in"]').tap()
   await expect(page.locator('#scale-val')).toHaveText('125%')
   await expect.poll(() => page.evaluate(() => window.afield.state.cols)).toBeLessThan(before.cols)
@@ -75,8 +77,7 @@ test('zoom keeps a parked reader near their place in scrollback', async ({ page 
   })
   const before = await share()
   const cols = await page.evaluate(() => window.afield.state.cols)
-  await page.getByRole('button', { name: 'menu' }).tap()
-  await page.locator('#advanced summary').tap()
+  await openMenu(page, { advanced: true })
   await page.locator('[data-act="zoom-in"]').tap()
   await expect.poll(() => page.evaluate(() => window.afield.state.cols)).toBeLessThan(cols)
   await expect.poll(async () => Math.abs(await share() - before)).toBeLessThan(0.05)
@@ -132,10 +133,7 @@ test('rotating to landscape refits the grid — that is the whole point of lands
 test('rotating with the keyboard up fits the grid to the new width', async ({ page }) => {
   const cols = () => page.evaluate(() => window.afield.state.wanted.cols)
   await ready(page)
-  const { cellWidth, padX } = await page.evaluate(() => {
-    const s = getComputedStyle(document.getElementById('screen'))
-    return { cellWidth: window.afield.state.cell.width, padX: parseFloat(s.paddingLeft) + parseFloat(s.paddingRight) }
-  })
+  const { cellWidth, padX } = await cellMetrics(page)
   await fakeViewport(page, 'visualViewport.resize', { inner: [402, 714], visual: [402, 408] })
   // Past the settle, as on the phone: the keyboard was up well before the turn.
   await page.waitForTimeout(300)
@@ -181,8 +179,7 @@ test('a preset picked before the startup settle outlasts it', async ({ page }) =
   await page.clock.install()
   await movingAtStartup(page)
   await ready(page)
-  await page.getByRole('button', { name: 'menu' }).tap()
-  await page.locator('#advanced summary').tap()
+  await openMenu(page, { advanced: true })
   await page.getByRole('button', { name: '120×40' }).tap()
   await page.evaluate(() => window.comeToRest())
   // Past the settle, and past any resize it held back for quiet output.
@@ -263,10 +260,7 @@ test('a window shortened at the same width refits the grid and keeps the key bar
 test('in Android landscape the app spans the width Chrome kept clear of the cutout', async ({ page }) => {
   const cols = () => page.evaluate(() => window.afield.state.wanted.cols)
   await ready(page)
-  const { cellWidth, padX } = await page.evaluate(() => {
-    const s = getComputedStyle(document.getElementById('screen'))
-    return { cellWidth: window.afield.state.cell.width, padX: parseFloat(s.paddingLeft) + parseFloat(s.paddingRight) }
-  })
+  const { cellWidth, padX } = await cellMetrics(page)
   // Recorded on a Pixel 9: Chrome stops the page short of the camera cutout,
   // 869 of the screen's 924 px, and still reports the cutout as an inset.
   await fakeViewport(page, 'orientationchange',
@@ -315,7 +309,7 @@ test('an invalid visual height leaves layout alone until a valid resize', async 
   await page.clock.runFor(250)
   expect(await layout()).toEqual(before)
 
-  await page.getByRole('button', { name: 'menu' }).tap()
+  await openMenu(page)
   await page.locator('[data-act="diag"]').tap()
   await expect(page.locator('#diag')).toContainText('visual 402x-33554432')
   await expect(page.locator('#diag')).toContainText('keyboard unknown')
@@ -387,8 +381,7 @@ test('a shorter viewport cannot strand a short screen above the fold', async ({ 
 
 test('the key bar covers the home-indicator inset, leaving no gap beneath it', async ({ page }) => {
   await ready(page)
-  await page.addStyleTag({ content: '#safe-probe { padding-bottom: 34px !important; }' })
-  await page.evaluate(() => window.dispatchEvent(new Event('orientationchange')))
+  await fakeViewport(page, 'orientationchange', { insets: { bottom: 34 } })
   await page.waitForTimeout(400)
 
   const m = await page.evaluate(() => {
@@ -428,8 +421,7 @@ test('the document is not scrollable and the terminal claims vertical drags', as
 
 test('Fit refits rather than throwing the click event at the layout', async ({ page }) => {
   await ready(page)
-  await page.getByRole('button', { name: 'menu' }).tap()
-  await page.locator('#advanced summary').tap()
+  await openMenu(page, { advanced: true })
   await page.getByRole('button', { name: '50×30' }).tap()
   await expect.poll(() => page.evaluate(() => window.afield.state.rows)).toBe(30)
 

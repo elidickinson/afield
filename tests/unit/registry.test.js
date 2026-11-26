@@ -15,50 +15,47 @@ import { Registry } from '../../server/registry.js'
 
 const fakePi = fileURLToPath(new URL('../fixtures/fake-pi.js', import.meta.url))
 
-test('a spawn that fails outright keeps nothing behind', async () => {
+const makeDir = async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'afield-registry-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  return dir
+}
+
+test('a spawn that fails outright keeps nothing behind', async t => {
   // Not every spawn failure is a program that dies: the fork itself can be
   // refused -- out of file descriptors is the one that happens for real --
   // and then nothing will ever clean up after it. The failure goes to the
   // caller, and the identity file is gone with it.
-  const socketDir = await mkdtemp(join(tmpdir(), 'afield-registry-'))
-  try {
-    // A command line longer than the OS will exec is refused by spawn()
-    // itself, with no process and no exit to come.
-    const registry = new Registry({ sessionMain: join(socketDir, 'x'.repeat(2 * 1024 * 1024)), pi: { command: 'nothing', args: [] }, socketDir })
-    await assert.rejects(registry.start('some-conversation', socketDir), { syscall: 'spawn' })
-    assert.deepEqual(registry.running(), [])
-    assert.deepEqual(await readdir(socketDir), [], 'no identity file left to claim an owner')
-  } finally {
-    await rm(socketDir, { recursive: true, force: true })
-  }
+  const socketDir = await makeDir(t)
+  // A command line longer than the OS will exec is refused by spawn()
+  // itself, with no process and no exit to come.
+  const registry = new Registry({ sessionMain: join(socketDir, 'x'.repeat(2 * 1024 * 1024)), pi: { command: 'nothing', args: [] }, socketDir })
+  await assert.rejects(registry.start('some-conversation', socketDir), { syscall: 'spawn' })
+  assert.deepEqual(registry.running(), [])
+  assert.deepEqual(await readdir(socketDir), [], 'no identity file left to claim an owner')
 })
 
-test('an idle unwatched session still fills the cap', async () => {
+test('an idle unwatched session still fills the cap', async t => {
   const socketDir = await mkdtemp(join(tmpdir(), 'afield-registry-'))
   const registry = new Registry({ pi: { command: fakePi, args: [] }, socketDir, cap: 1 })
-  try {
-    const child = await registry.start('first', socketDir)
-    assert.equal(child.sockets.length, 0)
-    assert.equal(await registry.start('second', socketDir), null)
-  } finally {
+  t.after(async () => {
     await registry.endAll()
     await rm(socketDir, { recursive: true, force: true })
-  }
+  })
+  const child = await registry.start('first', socketDir)
+  assert.equal(child.sockets.length, 0)
+  assert.equal(await registry.start('second', socketDir), null)
 })
 
-test('a terminal that dies before it can listen is dropped, identity file and all', async () => {
-  const socketDir = await mkdtemp(join(tmpdir(), 'afield-registry-'))
-  try {
-    // A cli that cannot be loaded: node starts and dies before listening, so
-    // there is no session socket to talk to and no process left in the map.
-    const registry = new Registry({ sessionMain: join(socketDir, 'missing-cli.js'), pi: { command: 'nothing', args: [] }, socketDir })
-    const child = await registry.start('some-conversation', socketDir)
-    await child.gone
-    assert.equal(registry.child(child.processId), undefined)
-    assert.deepEqual(registry.running(), [])
-    // The next /resume reads these files; one left behind claims an owner.
-    await assert.rejects(readFile(child.identityPath, 'utf8'), { code: 'ENOENT' })
-  } finally {
-    await rm(socketDir, { recursive: true, force: true })
-  }
+test('a terminal that dies before it can listen is dropped, identity file and all', async t => {
+  const socketDir = await makeDir(t)
+  // A cli that cannot be loaded: node starts and dies before listening, so
+  // there is no session socket to talk to and no process left in the map.
+  const registry = new Registry({ sessionMain: join(socketDir, 'missing-cli.js'), pi: { command: 'nothing', args: [] }, socketDir })
+  const child = await registry.start('some-conversation', socketDir)
+  await child.gone
+  assert.equal(registry.child(child.processId), undefined)
+  assert.deepEqual(registry.running(), [])
+  // The next /resume reads these files; one left behind claims an owner.
+  await assert.rejects(readFile(child.identityPath, 'utf8'), { code: 'ENOENT' })
 })

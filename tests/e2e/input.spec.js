@@ -1,5 +1,15 @@
 // Everything that puts bytes on the wire: the key bar, modifiers, paste.
-import { test, expect, screenText, spySocket, sentFrames, ready, fakeViewport } from './helpers.js'
+import { test, expect, screenText, spySocket, sentFrames, ready, openMenu, fakeViewport } from './helpers.js'
+
+const focused = page => page.evaluate(() => document.activeElement === document.querySelector('#screen textarea'))
+
+const holdButton = async (page, locator, ms = 900) => {
+  const box = await locator.boundingBox()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.waitForTimeout(ms)
+  await page.mouse.up()
+}
 
 test('typing reaches the shell and echoes back', async ({ page }) => {
   await ready(page)
@@ -94,11 +104,7 @@ test('holding a pad arrow repeats it', async ({ page }) => {
   // The pad's arrows carry the bar's repeat, and only a held press shows it: a
   // repeat regression would otherwise pass on the tap alone.
   const arrow = page.getByRole('button', { name: 'Right', exact: true })
-  const box = await arrow.boundingBox()
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-  await page.mouse.down()
-  await page.waitForTimeout(900)
-  await page.mouse.up()
+  await holdButton(page, arrow)
 
   const held = (await sentFrames(page)).filter(f => f === '0\x1b[C')
   expect(held.length).toBeGreaterThan(1)
@@ -106,7 +112,7 @@ test('holding a pad arrow repeats it', async ({ page }) => {
 
 test('pasted text is sent to the terminal', async ({ page }) => {
   await ready(page)
-  await page.getByRole('button', { name: 'menu' }).tap()
+  await openMenu(page)
 
   // Stands in for the iOS paste callout, which needs a real visible field —
   // the terminal's own input is hidden, so there is nothing to long-press.
@@ -131,21 +137,19 @@ test('the key bar keys are big enough to hit', async ({ page }) => {
 
 test('the keyboard key summons and dismisses the input', async ({ page }) => {
   await ready(page)
-  const focused = () => page.evaluate(() => document.activeElement === document.querySelector('#screen textarea'))
   await page.evaluate(() => document.querySelector('#screen textarea').blur())
-  expect(await focused()).toBe(false)
+  expect(await focused(page)).toBe(false)
 
   await page.getByRole('button', { name: 'keyboard' }).tap()
-  expect(await focused()).toBe(true)
+  expect(await focused(page)).toBe(true)
 
   await page.getByRole('button', { name: 'keyboard' }).tap()
-  expect(await focused()).toBe(false)
+  expect(await focused(page)).toBe(false)
 })
 
 test('the keyboard key raises the keyboard for an input focused without one', async ({ page }) => {
   await ready(page)
   const key = page.getByRole('button', { name: 'keyboard' })
-  const focused = () => page.evaluate(() => document.activeElement === document.querySelector('#screen textarea'))
   const focuses = () => page.evaluate(() => window.__focuses)
   await page.evaluate(() => {
     window.__focuses = 0
@@ -153,9 +157,9 @@ test('the keyboard key raises the keyboard for an input focused without one', as
   })
   // A fresh load leaves the input focused with no keyboard. Only a fresh focus
   // brings one up; focusing a focused input does nothing.
-  expect(await focused()).toBe(true)
+  expect(await focused(page)).toBe(true)
   await key.tap()
-  expect(await focused()).toBe(true)
+  expect(await focused(page)).toBe(true)
   expect(await focuses()).toBe(1)
 
   // The keyboard comes up, then Android's Back hides it without a blur.
@@ -167,7 +171,7 @@ test('the keyboard key raises the keyboard for an input focused without one', as
   // Up, it goes away with one press.
   await fakeViewport(page, 'visualViewport.resize', { visual: [402, 498] })
   await key.tap()
-  expect(await focused()).toBe(false)
+  expect(await focused(page)).toBe(false)
 })
 
 test('a negative viewport height does not make the keyboard key dismiss the input', async ({ page }) => {
@@ -185,7 +189,6 @@ test('a negative viewport height does not make the keyboard key dismiss the inpu
 test('a keyboard the key asked for is forgotten once the input loses focus', async ({ page }) => {
   await ready(page)
   const key = page.getByRole('button', { name: 'keyboard' })
-  const focused = () => page.evaluate(() => document.activeElement === document.querySelector('#screen textarea'))
   await key.tap()
   // Focus goes (to the menu, say) and comes back, and no keyboard shows.
   await page.evaluate(() => {
@@ -194,23 +197,22 @@ test('a keyboard the key asked for is forgotten once the input loses focus', asy
     input.focus()
   })
   await key.tap()
-  expect(await focused()).toBe(true)
+  expect(await focused(page)).toBe(true)
 })
 
 test('the keyboard key acts on release, where Chrome on Android first counts a touch as a gesture', async ({ page }) => {
   await ready(page)
   const key = page.getByRole('button', { name: 'keyboard' })
-  const focused = () => page.evaluate(() => document.activeElement === document.querySelector('#screen textarea'))
   await page.evaluate(() => document.querySelector('#screen textarea').blur())
   // A press that began off the key (on the terminal, say) ends on it.
   await key.dispatchEvent('pointerup')
-  expect(await focused()).toBe(false)
+  expect(await focused(page)).toBe(false)
   // A focus outside a gesture shows no keyboard, and before a fresh page's
   // first pointerup there has been none.
   await key.dispatchEvent('pointerdown')
-  expect(await focused()).toBe(false)
+  expect(await focused(page)).toBe(false)
   await key.dispatchEvent('pointerup')
-  expect(await focused()).toBe(true)
+  expect(await focused(page)).toBe(true)
 })
 
 test('a sticky modifier reaches keys typed on the software keyboard', async ({ page }) => {
@@ -228,9 +230,8 @@ test('a sticky modifier reaches keys typed on the software keyboard', async ({ p
 
 test('a bar or pad tap never moves focus off the terminal input', async ({ page }) => {
   await ready(page)
-  const focused = () => page.evaluate(() => document.activeElement === document.querySelector('#screen textarea'))
   await page.evaluate(() => document.querySelector('#screen textarea').focus())
-  expect(await focused()).toBe(true)
+  expect(await focused(page)).toBe(true)
 
   // iOS dismisses the keyboard when a bar tap moves DOM focus to a button
   // (that blur is what ends editing). Every button drops out of tab order and
@@ -240,16 +241,16 @@ test('a bar or pad tap never moves focus off the terminal input', async ({ page 
   expect(await keyButtons.evaluateAll(bs => bs.every(b => b.tabIndex === -1))).toBe(true)
 
   await page.getByRole('button', { name: 'Enter', exact: true }).tap()
-  await expect.poll(() => focused()).toBe(true)
+  await expect.poll(() => focused(page)).toBe(true)
 
   // The pad's arrows have to hold the keyboard the same way.
   await page.getByRole('button', { name: 'arrow pad', exact: true }).tap()
   await page.getByRole('button', { name: 'Up', exact: true }).tap()
-  await expect.poll(() => focused()).toBe(true)
+  await expect.poll(() => focused(page)).toBe(true)
   // The deferred iOS blur, when it happens at all, lands ~40ms after the tap —
   // wait past that window and confirm it never arrived.
   await page.waitForTimeout(150)
-  expect(await focused()).toBe(true)
+  expect(await focused(page)).toBe(true)
 })
 
 test('a modified arrow is swallowed whole by the terminal app', async ({ page }) => {
@@ -291,11 +292,7 @@ test('backspace is on the bar and repeats when held', async ({ page }) => {
   await expect(page.locator('#screen')).toContainText('> abcdefg')
 
   // Held, it should eat several more rather than one per tap.
-  const box = await key.boundingBox()
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-  await page.mouse.down()
-  await page.waitForTimeout(900)
-  await page.mouse.up()
+  await holdButton(page, key)
   await expect(page.locator('#screen')).not.toContainText('> abcde')
 })
 
@@ -313,13 +310,11 @@ test('only cursor-position reports answer the program, so pi stays in legacy key
 
 test('opening the menu puts the keyboard away', async ({ page }) => {
   await ready(page)
-  const focused = () => page.evaluate(() => document.activeElement === document.querySelector('#screen textarea'))
   await page.evaluate(() => document.querySelector('#screen textarea').blur())
   await page.getByRole('button', { name: 'keyboard' }).tap()
-  expect(await focused()).toBe(true)
+  expect(await focused(page)).toBe(true)
 
   // It would otherwise cover most of what it just opened.
-  await page.getByRole('button', { name: 'menu' }).tap()
-  await expect(page.locator('#menu')).toBeVisible()
-  expect(await focused()).toBe(false)
+  await openMenu(page)
+  expect(await focused(page)).toBe(false)
 })

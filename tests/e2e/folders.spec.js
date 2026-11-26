@@ -2,18 +2,38 @@
 // anything else — so what matters is that a tap lands somewhere real, that the
 // list says where you are and what is still running, and that a session with
 // no transcript yet can be begun from the same list.
-import { test, expect, ready } from './helpers.js'
+import { test, expect, ready, openMenu, screenText } from './helpers.js'
 import { readFile, unlink, utimes, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 
 test.use({ folders: ['alpha', 'beta'] })
 
-const openMenu = async page => {
-  await page.locator('#keys button[aria-label="menu"]').tap()
-  await expect(page.locator('#menu')).toBeVisible()
-}
-
 const rows = page => page.locator('#places .place')
+const rowEnd = (page, text) => rows(page).filter({ hasText: text }).first().locator('xpath=..').locator('.place-end')
+const doubleTap = async locator => { await locator.tap(); await locator.tap() }
+const compactScreen = async page => (await screenText(page)).replace(/\s+/g, '')
+
+const places = page => page.evaluate(async () => {
+  const res = await fetch('/places')
+  if (!res.ok) throw new Error(`/places answered ${res.status}`)
+  return (await res.json()).sessions
+})
+
+const isRunning = async (page, id) => (await places(page)).find(s => s.id === id)?.running ?? false
+
+/** Start the five extra sessions that fill the six-terminal pool. */
+const fillPool = (page, cwd) => page.evaluate(async cwd => {
+  let processId
+  for (let i = 0; i < 5; i++) {
+    const res = await fetch('/start', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cwd }),
+    })
+    if (!res.ok) throw new Error(`/start answered ${res.status}`)
+    processId = (await res.json()).processId
+  }
+  return processId
+}, cwd)
 
 const seedHistory = async store => {
   const folder = join(store.sessionDir, `-${process.cwd().replaceAll('/', '-')}-`)
@@ -83,12 +103,11 @@ test('ending another session from the menu takes its tab away', async ({ page })
   await page.locator('#tabs-toggle').tap()
   await expect(page.locator('#tabs .tab')).toHaveCount(2)
 
-  const end = rows(page).filter({ hasText: betaLabel() }).first().locator('xpath=..').locator('.place-end')
+  const end = rowEnd(page, 'beta')
   // Past the refresh the join itself sets off, which would stand in for the
   // one the End owes.
   await page.waitForTimeout(1500)
-  await end.tap()
-  await end.tap()
+  await doubleTap(end)
   await expect(page.locator('#tabs .tab')).toHaveCount(1)
 })
 
@@ -97,13 +116,8 @@ test("the tab bar's right arrow shows while tabs overflow and scrolls them into 
   await page.setViewportSize({ width: 300, height: 812 })
   await ready(page)
   // Six tabs in a phone-width bar: five more sessions in beta's own cwd.
-  const cwd = await page.evaluate(async () => (await (await fetch('/places')).json()).sessions.find(s => s.running).cwd)
-  await page.evaluate(async cwd => {
-    for (let i = 0; i < 5; i++) await fetch('/start', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ cwd }),
-    })
-  }, cwd)
+  const cwd = (await places(page)).find(s => s.running).cwd
+  await fillPool(page, cwd)
   await openMenu(page)
   await page.locator('#tabs-toggle').tap()
   await expect(page.locator('#tabs .tab')).toHaveCount(6)
@@ -139,7 +153,7 @@ test('two folders sharing a conversation id remain separate running terminals', 
 
 test('a remembered place whose terminal has gone finds its conversation again', async ({ page }) => {
   await ready(page)
-  const alpha = await page.evaluate(async () => (await (await fetch('/places')).json()).sessions.find(s => s.label === 'alpha'))
+  const alpha = (await places(page)).find(s => s.label === 'alpha')
   // What the phone last saw is a process that has since ended. The conversation
   // it was showing is what it should land on, not simply the newest row.
   await page.evaluate(place => localStorage.setItem('afield-place', JSON.stringify({ ...place, processId: 'ended-process' })), alpha)
@@ -195,48 +209,28 @@ test('a session on its way says so until its screen arrives', async ({ page }) =
 test('ending the watched session during a refused start still opens the one asked for', async ({ page }) => {
   await ready(page)
   await expect(page.locator('#screen')).toContainText('beta')
-  const { alpha, watched } = await page.evaluate(async () => {
-    const { sessions } = await fetch('/places').then(res => res.json())
-    return {
-      alpha: sessions.find(sess => sess.label === 'alpha'),
-      watched: sessions.find(sess => sess.label === 'beta' && sess.running),
-    }
-  })
-  for (let i = 0; i < 5; i++) {
-    const status = await page.evaluate(async cwd => (await fetch('/start', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ cwd }),
-    })).status, watched.cwd)
-    expect(status).toBe(200)
-  }
+  const sessions = await places(page)
+  const alpha = sessions.find(sess => sess.label === 'alpha')
+  const watched = sessions.find(sess => sess.label === 'beta' && sess.running)
+  await fillPool(page, watched.cwd)
   await openMenu(page)
   await rows(page).filter({ hasText: '+ New pi session' }).tap()
   await rows(page).filter({ hasText: 'alpha' }).tap()
   const end = page.locator(`.place-end[data-process-id="${watched.processId}"]`)
   await expect(end).toBeVisible()
-  await end.tap()
-  await end.tap()
+  await doubleTap(end)
   await expect(page.locator('#place-now')).toHaveText(alpha.cwd)
 })
 
 test('cancelling during an in-flight end drops the refused start', async ({ page }) => {
   await ready(page)
   await expect(page.locator('#screen')).toContainText('beta')
-  const { alpha, beta } = await page.evaluate(async () => {
-    const { sessions } = await fetch('/places').then(res => res.json())
-    return { alpha: sessions.find(sess => sess.label === 'alpha'), beta: sessions.find(sess => sess.running) }
-  })
-  for (let i = 0; i < 5; i++) {
-    expect(await page.evaluate(async cwd => (await fetch('/start', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ cwd }),
-    })).status, beta.cwd)).toBe(200)
-  }
-  const endable = await page.evaluate(async () => {
-    const { sessions } = await fetch('/places').then(res => res.json())
-    const attached = new URL(window.afield.conn.url).searchParams.get('process')
-    return sessions.find(sess => sess.running && sess.processId !== attached)
-  })
+  const sessions = await places(page)
+  const alpha = sessions.find(sess => sess.label === 'alpha')
+  const beta = sessions.find(sess => sess.running)
+  await fillPool(page, beta.cwd)
+  const attached = new URL(await page.evaluate(() => window.afield.conn.url)).searchParams.get('process')
+  const endable = (await places(page)).find(sess => sess.running && sess.processId !== attached)
   await openMenu(page)
   await rows(page).filter({ hasText: '+ New pi session' }).tap()
   await rows(page).filter({ hasText: 'alpha' }).tap()
@@ -247,9 +241,7 @@ test('cancelling during an in-flight end drops the refused start', async ({ page
     await route.continue()
   })
   const deletion = page.waitForResponse(res => res.request().method() === 'DELETE' && res.url().includes('/terminal?process='))
-  const end = page.locator(`.place-end[data-process-id="${endable.processId}"]`)
-  await end.tap()
-  await end.tap()
+  await doubleTap(page.locator(`.place-end[data-process-id="${endable.processId}"]`))
   const cancelledList = page.waitForResponse(res => res.request().method() === 'GET' && new URL(res.url()).pathname === '/places')
   await rows(page).filter({ hasText: 'Cancel' }).tap()
   await cancelledList
@@ -281,8 +273,7 @@ test('a terminal that went away while the phone was off the air ends like any ot
   // spawn a new terminal, which is not the path under test.
   const first = await context.newPage()
   await ready(first)
-  const beta = await first.evaluate(async () =>
-    (await (await fetch('/places')).json()).sessions.find(s => s.label === 'beta' && s.running))
+  const beta = (await places(first)).find(s => s.label === 'beta' && s.running)
   await first.close()
 
   await ready(page)
@@ -418,8 +409,7 @@ test('tapping a row joins that session: the screen follows the folder', async ({
   await expect.poll(() => page.title()).toContain('/beta')
   // And the program really is over there: the fixture draws its own cwd, which
   // wraps at this width, so the comparison ignores where the rows break.
-  await expect.poll(async () =>
-    (await page.locator('#screen').innerText()).replace(/\s+/g, '')).toContain('/beta')
+  await expect.poll(() => compactScreen(page)).toContain('/beta')
 })
 
 test('a live session is marked running, and rejoining it cannot end it', async ({ page, store }) => {
@@ -428,13 +418,12 @@ test('a live session is marked running, and rejoining it cannot end it', async (
 
   // Join beta, say something memorable, and leave.
   await rows(page).filter({ hasText: 'beta' }).tap()
-  await expect.poll(async () =>
-    (await page.locator('#screen').innerText()).replace(/\s+/g, '')).toContain('/beta')
+  await expect.poll(() => compactScreen(page)).toContain('/beta')
   const ta = page.locator('#screen textarea')
   await ta.pressSequentially('rejoin-marker')
   await ta.press('Enter')
   await expect.poll(async () =>
-    (await page.locator('#screen').innerText()).includes('ok: 13 chars'), { timeout: 8_000 }).toBe(true)
+    (await screenText(page)).includes('ok: 13 chars'), { timeout: 8_000 }).toBe(true)
   await page.goto('about:blank')
 
   // Back on a fresh page: the menu now marks beta running, and landing on it
@@ -443,8 +432,7 @@ test('a live session is marked running, and rejoining it cannot end it', async (
   await openMenu(page)
   await expect(rows(page).filter({ hasText: 'beta' })).toHaveClass(/running/)
   await rows(page).filter({ hasText: 'beta' }).tap()
-  await expect.poll(async () =>
-    (await page.locator('#screen').innerText()).replace(/\s+/g, '')).toContain('rejoin-marker')
+  await expect.poll(() => compactScreen(page)).toContain('rejoin-marker')
 })
 
 test('new session offers the folders pi is already in, and starting one joins it', async ({ page, store }) => {
@@ -465,14 +453,11 @@ test('new session offers the folders pi is already in, and starting one joins it
   // proves the child really came up in that folder. The id must be one the
   // seeded store never held — the seeded beta row would satisfy the title
   // alone, which would make this pass even if /start never ran.
-  const seeded = await page.evaluate(() => fetch('/places').then(r => r.json()))
-  const seededIds = new Set(seeded.sessions.map(s => s.id))
+  const seededIds = new Set((await places(page)).map(s => s.id))
   await rows(page).filter({ hasText: 'beta' }).tap()
   await expect.poll(() => page.title()).toContain('/beta')
-  await expect.poll(async () =>
-    (await page.locator('#screen').innerText()).replace(/\s+/g, '')).toContain('/beta')
-  const joined = await page.evaluate(() => fetch('/places').then(r => r.json()))
-  const started = joined.sessions.find(s => !seededIds.has(s.id))
+  await expect.poll(() => compactScreen(page)).toContain('/beta')
+  const started = (await places(page)).find(s => !seededIds.has(s.id))
   expect(started, 'a new id appeared in the list').toBeTruthy()
   expect(started.running).toBe(true)
 
@@ -481,9 +466,6 @@ test('new session offers the folders pi is already in, and starting one joins it
   const beta = page.locator(`#places .place-row[data-session-id="${started.id}"] > .place`)
   await expect(beta).toHaveClass(/running/, { timeout: 8_000 })
 })
-
-/** beta's row label: the folder name — the fresh session there has no history. */
-const betaLabel = () => 'beta'
 
 test('a folder nothing lists is walked to and started in', async ({ page }) => {
   await ready(page)
@@ -501,8 +483,7 @@ test('a folder nothing lists is walked to and started in', async ({ page }) => {
   await page.getByRole('button', { name: 'fixtures', exact: true }).tap()
   await rows(page).filter({ hasText: 'Start pi here' }).tap()
   await expect.poll(() => page.title()).toContain('/fixtures')
-  await expect.poll(async () =>
-    (await page.locator('#screen').innerText()).replace(/\s+/g, '')).toContain('/fixtures')
+  await expect.poll(() => compactScreen(page)).toContain('/fixtures')
 })
 
 test('paging includes an older session that moves above the first page', async ({ page, store }) => {
@@ -512,7 +493,7 @@ test('paging includes an older session that moves above the first page', async (
   await ready(page)
   await openMenu(page)
 
-  const { sessions } = await page.evaluate(() => fetch('/places').then(r => r.json()))
+  const sessions = await places(page)
   const total = sessions.length
   // The paging row is only drawn once the list is, so waiting for it is
   // waiting for the first page to land.
@@ -572,28 +553,18 @@ test('another viewer ending a session tells the bystander why it left', async ({
   await ready(ender)
   await openMenu(ender)
 
-  const endedId = await ender.evaluate(async () => {
-    const { sessions } = await fetch('/places').then(res => res.json())
-    return sessions.find(session => session.label === 'beta' && session.running)?.id
-  })
+  const endedId = (await places(ender)).find(session => session.label === 'beta' && session.running)?.id
   expect(endedId).toBeTruthy()
-  const row = rows(ender).filter({ hasText: betaLabel() }).first()
-  const end = row.locator('xpath=..').locator('.place-end')
-  await end.tap()
-  await end.tap()
+  await doubleTap(rowEnd(ender, 'beta'))
 
   await expect.poll(() => page.title()).toBe('afield')
   await expect(page.locator('#menu')).toBeVisible()
   await expect(page.locator('#menu-notice')).toHaveText('ended by a terminal')
-  const isRunning = () => page.evaluate(async id => {
-    const { sessions } = await fetch('/places').then(res => res.json())
-    return sessions.find(session => session.id === id)?.running ?? false
-  }, endedId)
-  await expect.poll(isRunning, { timeout: 8_000 }).toBe(false)
+  await expect.poll(() => isRunning(page, endedId), { timeout: 8_000 }).toBe(false)
   await expect.poll(() => page.evaluate(() => window.afield.conn.started)).toBe(false)
   for (let i = 0; i < 20; i++) {
     await page.waitForTimeout(100)
-    expect(await isRunning()).toBe(false)
+    expect(await isRunning(page, endedId)).toBe(false)
     expect(await page.title()).toBe('afield')
   }
 })
@@ -612,9 +583,7 @@ test('an End the server refuses says so in the menu', async ({ page }) => {
   await page.route('**/terminal?process=*', route => route.fulfill({ status: 500 }))
   await ready(page)
   await openMenu(page)
-  const end = rows(page).filter({ hasText: betaLabel() }).first().locator('xpath=..').locator('.place-end')
-  await end.tap()
-  await end.tap()
+  await doubleTap(rowEnd(page, 'beta'))
   await expect(page.locator('#menu-notice')).toHaveText('End failed (500)')
 })
 
@@ -624,13 +593,10 @@ test('ending a running session from its row stops it and leaves the menu', async
 
   // The landing join has already spawned the seeded beta, so a running row is
   // on the list without starting anything.
-  const endedId = await page.evaluate(async () => {
-    const { sessions } = await fetch('/places').then(res => res.json())
-    return sessions.find(session => session.label === 'beta' && session.running)?.id
-  })
+  const endedId = (await places(page)).find(session => session.label === 'beta' && session.running)?.id
   expect(endedId).toBeTruthy()
-  const row = rows(page).filter({ hasText: betaLabel() }).first()
-  const end = row.locator('xpath=..').locator('.place-end')
+  const row = rows(page).filter({ hasText: 'beta' }).first()
+  const end = rowEnd(page, 'beta')
   await expect(row).toHaveClass(/running/, { timeout: 8_000 })
 
   // One tap arms the confirm on the row; a second acts.
@@ -641,11 +607,7 @@ test('ending a running session from its row stops it and leaves the menu', async
   // The close lands back at the menu. Poll the server, not just the rendered
   // row: an automatic reconnect would respawn this same session shortly after.
   await expect.poll(() => page.title()).toBe('afield')
-  const isRunning = () => page.evaluate(async id => {
-    const { sessions } = await fetch('/places').then(res => res.json())
-    return sessions.find(session => session.id === id)?.running ?? false
-  }, endedId)
-  await expect.poll(isRunning, { timeout: 8_000 }).toBe(false)
+  await expect.poll(() => isRunning(page, endedId), { timeout: 8_000 }).toBe(false)
   await expect.poll(() => page.evaluate(() => window.afield.conn.started)).toBe(false)
   await expect(page.locator('#menu-state')).toContainText('disconnected')
   await expect(page.locator('#menu-notice')).toBeHidden()
@@ -656,7 +618,7 @@ test('ending a running session from its row stops it and leaves the menu', async
   // end merely because the first post-close snapshot was too early.
   for (let i = 0; i < 3; i++) {
     await page.waitForTimeout(1_000)
-    expect(await isRunning()).toBe(false)
+    expect(await isRunning(page, endedId)).toBe(false)
     expect(await page.evaluate(() => window.afield.conn.started)).toBe(false)
   }
   await expect.poll(() => page.title()).toBe('afield')
@@ -676,27 +638,13 @@ test('a new terminal runs the shell in the folder chosen', async ({ page }) => {
 test('a terminal refused for a full pool starts once one ends', async ({ page }) => {
   await ready(page)
   // Fill the pool with pi sessions beside the watched one.
-  const endable = await page.evaluate(async () => {
-    const { sessions } = await fetch('/places').then(res => res.json())
-    const { cwd } = sessions.find(sess => sess.running)
-    let processId
-    for (let i = 0; i < 5; i++) {
-      const res = await fetch('/start', {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ cwd }),
-      })
-      if (!res.ok) throw new Error(`/start answered ${res.status}`)
-      ;({ processId } = await res.json())
-    }
-    return processId
-  })
+  const { cwd } = (await places(page)).find(sess => sess.running)
+  const endable = await fillPool(page, cwd)
   await openMenu(page)
   await rows(page).filter({ hasText: '+ New terminal' }).tap()
   await rows(page).filter({ hasText: 'this folder' }).tap()
   await expect(page.locator('#places > .place').first()).toHaveText('‹ Cancel')
   await expect(page.locator('#places .place-heading')).toContainText('Limit reached (6 running). End one and your new terminal in')
-  const end = page.locator(`.place-end[data-process-id="${endable}"]`)
-  await end.tap()
-  await end.tap()
+  await doubleTap(page.locator(`.place-end[data-process-id="${endable}"]`))
   await expect(page.locator('#screen')).toContainText('fake-shell ready')
 })

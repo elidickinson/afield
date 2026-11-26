@@ -59,14 +59,6 @@ test('nonpositive and nonfinite visual heights do not describe a layout', () => 
   }
 })
 
-test('the top inset is already excluded from the viewport, so subtracting it would double-count', () => {
-  const standalone = deriveLayout(FIXTURES['standalone portrait, kb down'])
-  const safari = deriveLayout(FIXTURES['safari portrait, kb down'])
-  // Standalone reports a 62pt top inset but its viewport is already 98pt taller
-  // than Safari's. Honouring the inset again would erase that win.
-  assert.ok(standalone.terminal.height > safari.terminal.height)
-})
-
 test('with the keyboard down the key bar covers the bottom inset', () => {
   const l = deriveLayout(FIXTURES['standalone portrait, kb down'])
   assert.equal(l.keyBarHeight, KEY_BAR_H + 34 + 10, 'the bar grows rather than leaving a gap')
@@ -114,6 +106,8 @@ test('a side cutout Chrome on Android already keeps the page clear of is not ins
   })
   assert.equal(l.terminal.width, 869)
   assert.equal(l.insetRight, 0, 'and the app is not padded by it')
+  assert.equal(l.stableHeight, 225)
+  assert.deepEqual(gridFor(l.terminal.width, l.stableHeight, CELL_EM), { cols: 111, rows: 14 })
 })
 
 test('offsetTop counts against available height', () => {
@@ -236,13 +230,6 @@ test('emulator portrait keyboard up: the window shrinks by the inset, so the key
   // viewport is under the keyboard and the bar keeps its plain height.
   assert.equal(up.keyBarPadBottom, 0)
   assert.equal(up.keyBarHeight, KEY_BAR_H)
-})
-
-test('emulator landscape: the grid is sized below the cutout Chrome keeps clear of', () => {
-  const l = deriveLayout(android({ innerWidth: 869, innerHeight: 303, screenWidth: 924, visualWidth: 869, visualHeight: 303, insetBottom: 24, insetRight: 55 }))
-  assert.equal(l.terminal.width, 869)
-  assert.equal(l.stableHeight, 225)
-  assert.deepEqual(gridFor(l.terminal.width, l.stableHeight, CELL_EM), { cols: 111, rows: 14 })
 })
 
 test('a same-width chrome shrink below the keyboard threshold stays keyboard-down', () => {

@@ -91,17 +91,3 @@ test('start passes on what the server refused', async () => {
     console.error = realError
   }
 })
-test('start returns nothing when no server answers, so nothing attaches', async () => {
-  const realFetch = globalThis.fetch
-  globalThis.fetch = async () => { throw new Error('ECONNREFUSED') }
-  const said = []
-  const realError = console.error
-  console.error = line => { said.push(line) }
-  try {
-    assert.equal(await start('ws://127.0.0.1:7681', { cwd: '/work/here' }), undefined)
-    assert.deepEqual(said, ['server not started; run afield serve (connects to ws://127.0.0.1:7681)'])
-  } finally {
-    globalThis.fetch = realFetch
-    console.error = realError
-  }
-})

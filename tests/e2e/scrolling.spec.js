@@ -1,5 +1,5 @@
 // Scrollback: where the view sits, and what is allowed to move it.
-import { test, expect, ready, scrollTop, settled, fillScrollback, distanceFromBottom, scrollbackCount, drawnWindow } from './helpers.js'
+import { test, expect, ready, openMenu, scrollTop, scrollToBottom, fillScrollback, distanceFromBottom, scrollbackCount, drawnWindow, settled } from './helpers.js'
 
 // A small ring, so the window test can rotate it with 1200 lines.
 test.use({ scrollback: 1000 })
@@ -9,12 +9,12 @@ test('the menu jumps to the top and back to the bottom', async ({ page }) => {
   const bottom = await fillScrollback(page)
   expect(bottom).toBeGreaterThan(0)
 
-  await page.getByRole('button', { name: 'menu' }).tap()
+  await openMenu(page)
   await page.getByRole('button', { name: 'Top', exact: true }).tap()
   expect(await scrollTop(page)).toBe(0)
   await expect(page.locator('#menu')).toBeHidden()
 
-  await page.getByRole('button', { name: 'menu' }).tap()
+  await openMenu(page)
   await page.getByRole('button', { name: 'Bottom', exact: true }).tap()
   await expect.poll(() => distanceFromBottom(page)).toBeLessThan(8)
 })
@@ -109,7 +109,7 @@ test('the drawn scrollback is a window that always matches the core', async ({ p
   expect((await drawnWindow(page)).rows).toBeLessThan(200)
 
   // Bottom: the newest line is drawn, and the window moved with the reader.
-  await page.evaluate(() => { document.getElementById('screen').scrollTop = document.getElementById('screen').scrollHeight })
+  await scrollToBottom(page)
   await expect.poll(async () => {
     const w = await drawnWindow(page)
     return w.last === w.coreNewest && w.bad === 0
@@ -132,11 +132,8 @@ test('the drawn scrollback is a window that always matches the core', async ({ p
 
 test('history fills the view above a short screen', async ({ page }) => {
   await ready(page)
-  const ta = page.locator('#screen textarea')
-  await ta.pressSequentially('/lines 200')
-  await ta.press('Enter')
+  await fillScrollback(page, 200)
   await expect.poll(() => scrollbackCount(page)).toBeGreaterThan(190)
-  await settled(page)
 
   // The fixture's redraw leaves most of the grid blank and the client hides
   // those rows, so the view at the live edge is mostly history.

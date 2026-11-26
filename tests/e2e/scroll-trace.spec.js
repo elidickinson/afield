@@ -8,7 +8,7 @@
 // What this cannot cover: iOS flick momentum. Playwright WebKit has no touch
 // physics, so the momentum half of the old scrollback-rebuild bug is
 // on-device only.
-import { test, expect, ready, settled, fillScrollback, scrollbackCount, startScrollTrace, stopScrollTrace, maxHeadShift, drawnWindow } from './helpers.js'
+import { test, expect, ready, openMenu, scrollToBottom, fillScrollback, scrollbackCount, startScrollTrace, stopScrollTrace, maxHeadShift, drawnWindow } from './helpers.js'
 
 // A small ring, so a test can fill it past its cap by typing one short command.
 test.use({ scrollback: 1000 })
@@ -39,32 +39,28 @@ const parkAndTrace = async (page, at) => {
 // re-windows under the eye; samples before that are honestly null.
 const seenSamples = trace => trace.filter(s => s.head)
 
-test('a saturated scrollback holds output rather than swap content under a parked reader', async ({ page }) => {
-  await ready(page)
-  const ta = page.locator('#screen textarea')
-  await ta.pressSequentially('/lines 1200')     // fill the 1000-line ring past its cap
-  await ta.press('Enter')
-  await settled(page)
-
-  await stream(page, 60)
-  const trace = await parkAndTrace(page, 0.4)
+// Holding output freezes the view for real: nothing is being rendered, so
+// nothing can move — no growth, no steps, no content sliding under the box.
+const expectFrozenTrace = trace => {
   const seen = seenSamples(trace)
-
   // Preconditions, so a bad park fails as one rather than as NaN arithmetic.
   expect(seen.length).toBeGreaterThan(0)
   expect(seen[0].head).toMatch(/(?:scrollback|stream) line \d+/)
 
-  // Holding output freezes the view for real: nothing is being rendered, so
-  // nothing can move — no growth, no steps, no content sliding under the box.
   const heights = trace.map(s => s.height)
   expect(Math.max(...heights)).toBe(Math.min(...heights))
-  const rowH = await page.evaluate(() => window.afield.state.cell.height)
-  const steps = []
-  for (let i = 1; i < trace.length; i++) {
-    if (trace[i].top !== trace[i - 1].top) steps.push(trace[i].top - trace[i - 1].top)
-  }
-  expect(steps.length).toBe(0)
+  const tops = trace.map(s => s.top)
+  expect(Math.max(...tops)).toBe(Math.min(...tops))
   expect(maxHeadShift(trace)).toBe(0)
+}
+
+test('a saturated scrollback holds output rather than swap content under a parked reader', async ({ page }) => {
+  await ready(page)
+  await fillScrollback(page, 1200)              // fill the 1000-line ring past its cap
+
+  await stream(page, 60)
+  const trace = await parkAndTrace(page, 0.4)
+  expectFrozenTrace(trace)
 
   // The stream fed the whole window and none of it rendered: it is waiting.
   await expect(page.locator('#to-bottom')).toContainText(/\d+ new/)
@@ -72,10 +68,7 @@ test('a saturated scrollback holds output rather than swap content under a parke
   // Returning to the bottom replays it, newest last — into the live grid.
   // The poll watches the rows, not the button: the flush resets the label
   // before wterm renders the bytes, so only the DOM proves the replay landed.
-  await page.evaluate(() => {
-    const screen = document.getElementById('screen')
-    screen.scrollTop = screen.scrollHeight
-  })
+  await scrollToBottom(page)
   const newestIn = () => page.evaluate(() => {
     const rows = [...document.getElementById('screen').querySelectorAll('.term-row')].slice(-40)
     return Math.max(...rows.map(r => Number(/(?:scrollback|stream) line (\d+)/.exec(r.textContent)?.[1])).filter(Number.isFinite), 0)
@@ -87,16 +80,12 @@ test('a zoomed scroller keeps the reader parked just the same', async ({ page })
   await ready(page)
   // Zoom changes the font and grid before scrolling begins; the same
   // park-and-hold behavior must work with the new row geometry.
-  await page.getByRole('button', { name: 'menu' }).tap()
-  await page.locator('#advanced summary').tap()
+  await openMenu(page, { advanced: true })
   await page.locator('[data-act="zoom-out"]').tap()   // 100% -> 80%
   await page.locator('[data-act="close"]').tap()
   await expect.poll(() => page.evaluate(() => window.afield.state.scale)).toBe(0.8)
 
-  const ta = page.locator('#screen textarea')
-  await ta.pressSequentially('/lines 1200')
-  await ta.press('Enter')
-  await settled(page)
+  await fillScrollback(page, 1200)
 
   await stream(page, 60)
   const trace = await parkAndTrace(page, 0.4)
@@ -150,10 +139,7 @@ test('a park inside the write-to-render bracket is not snapped to the bottom', a
 
 test('a keystroke while held returns to live rather than type blind', async ({ page }) => {
   await ready(page)
-  const ta = page.locator('#screen textarea')
-  await ta.pressSequentially('/lines 600')
-  await ta.press('Enter')
-  await settled(page)
+  await fillScrollback(page, 600)
 
   // Park until the hold is counting, then type: wterm's own keystroke jump
   // returns the box to the bottom, the hold flushes from there, and the echo
@@ -162,7 +148,7 @@ test('a keystroke while held returns to live rather than type blind', async ({ p
   await startScrollTrace(page, { parkAt: 0.5 })
   await expect(page.locator('#to-bottom')).toContainText(/\d+ new/)
 
-  await ta.pressSequentially('echo typed-live')
+  await page.locator('#screen textarea').pressSequentially('echo typed-live')
   await expect.poll(() => page.evaluate(() => {
     const screen = document.getElementById('screen')
     return screen.scrollHeight - screen.scrollTop - screen.clientHeight < 5
@@ -178,10 +164,7 @@ test('a keystroke while held returns to live rather than type blind', async ({ p
 
 test('a reconnect snapshot lands rather than queue behind a parked reader', async ({ page }) => {
   await ready(page)
-  const ta = page.locator('#screen textarea')
-  await ta.pressSequentially('/lines 1400')     // saturate: the ring is rotating
-  await ta.press('Enter')
-  await settled(page)
+  await fillScrollback(page, 1400)              // saturate: the ring is rotating
 
   await stream(page, 40)
   await startScrollTrace(page, { parkAt: 0.4 })
@@ -209,10 +192,7 @@ test('a reconnect snapshot lands rather than queue behind a parked reader', asyn
 
 test('rotation keeps the drawn window honest across visits into history', async ({ page }) => {
   await ready(page)
-  const ta = page.locator('#screen textarea')
-  await ta.pressSequentially('/lines 1200')
-  await ta.press('Enter')
-  await settled(page)
+  await fillScrollback(page, 1200)
 
   // First visit: the window under the eye matches the core, and is a window.
   await stream(page, 60)
@@ -224,10 +204,7 @@ test('rotation keeps the drawn window honest across visits into history', async 
   // Return to the bottom — the visit ends, the hold flushes, and the ring
   // rotates past what the window showed. Park again: the re-window render
   // must draw the advanced core, not anything stale from the first visit.
-  await page.evaluate(() => {
-    const screen = document.getElementById('screen')
-    screen.scrollTop = screen.scrollHeight
-  })
+  await scrollToBottom(page)
   await expect.poll(() => page.locator('#to-bottom').textContent()).toBe('↓ latest')
   await page.waitForTimeout(600)               // the flush advances the core at the cap
   await startScrollTrace(page, { parkAt: 0.6 })
@@ -237,50 +214,13 @@ test('rotation keeps the drawn window honest across visits into history', async 
   await stopScrollTrace(page)
 })
 
-test('a resize snapshot does not queue behind a parked reader', async ({ page }) => {
+test('a resize snapshot supersedes a parked reader\'s hold', async ({ page }) => {
   await ready(page)
-  const ta = page.locator('#screen textarea')
-  await ta.pressSequentially('/lines 600')
-  await ta.press('Enter')
-  await settled(page)
+  await fillScrollback(page, 600)               // under the cap, so a bogus write shows as growth
 
-  // Park with the hold counting, let the stream finish, then change the
-  // grid: the server answers every PTY resize with a fresh snapshot, and
-  // queued, that snapshot's whole screenful of newlines would land in the
-  // meter (and in the hold) — the label jumping by hundreds is the tell.
   await stream(page, 40)
   await startScrollTrace(page, { parkAt: 0.5 })
-  await expect.poll(() => page.locator('#to-bottom').textContent(), { timeout: 12_000 }).toMatch(/↓ (\d+) new/)
-  const before = Number(/↓ (\d+) new/.exec(await page.locator('#to-bottom').textContent())?.[1])
-  const initial = await page.evaluate(() => ({ cols: window.afield.state.cols, rows: window.afield.state.rows }))
-  expect(initial).not.toEqual({ cols: 50, rows: 30 })   // the preset must be a real change
-
-  await page.getByRole('button', { name: 'menu' }).tap()
-  await page.locator('#advanced summary').tap()
-  await page.getByRole('button', { name: '50×30' }).tap()
-  await page.locator('[data-act="close"]').tap()
-  // The resize waits for the stream to go quiet (a line every 100ms). Poll both
-  // dimensions so a fit that coincidentally matches one cannot stand in for the
-  // preset landing; the server acks the resize with the snapshot checked below.
-  await expect.poll(() => page.evaluate(() => [window.afield.state.cols, window.afield.state.rows]), { timeout: 10_000 }).toEqual([50, 30])
-  await page.waitForTimeout(1500)              // the answering snapshot, and fake-pi's redraw behind it
-
-  const after = Number(/↓ (\d+) new/.exec(await page.locator('#to-bottom').textContent())?.[1] ?? '0')
-  expect(after).toBeLessThan(before + 100)     // a snapshot is ~600 "lines" if queued
-  await stopScrollTrace(page)
-})
-
-test('a resize snapshot supersedes the hold rather than being replayed over', async ({ page }) => {
-  await ready(page)
-  const ta = page.locator('#screen textarea')
-  await ta.pressSequentially('/lines 600')     // under the cap, so a bogus write shows as growth
-  await ta.press('Enter')
-  await settled(page)
-
-  await stream(page, 25)
-  await startScrollTrace(page, { parkAt: 0.5 })
-  // Let the stream end before the resize, so the hold has stopped growing and
-  // what the snapshot is answering for is settled.
+  // Let the stream end before resizing, so the hold is nonzero and settled.
   let last = null
   await expect.poll(async () => {
     const now = await page.locator('#to-bottom').textContent()
@@ -288,22 +228,23 @@ test('a resize snapshot supersedes the hold rather than being replayed over', as
     last = now
     return same
   }, { intervals: Array(24).fill(400) }).toBe(true)
+  const before = Number(/↓ (\d+) new/.exec(await page.locator('#to-bottom').textContent())?.[1])
+  const initial = await page.evaluate(() => ({ cols: window.afield.state.cols, rows: window.afield.state.rows }))
+  expect(initial).not.toEqual({ cols: 50, rows: 30 })
 
-  await page.getByRole('button', { name: 'menu' }).tap()
-  await page.locator('#advanced summary').tap()
+  await openMenu(page, { advanced: true })
   await page.getByRole('button', { name: '50×30' }).tap()
   await page.locator('[data-act="close"]').tap()
-  await expect.poll(() => page.evaluate(() => window.afield.state.cols), { timeout: 8_000 }).toBe(50)
-  await page.waitForTimeout(1500)              // the snapshot, and fake-pi's own redraw behind it
+  await expect.poll(() => page.evaluate(() => [window.afield.state.cols, window.afield.state.rows]), { timeout: 10_000 }).toEqual([50, 30])
+  await page.waitForTimeout(1500)              // the snapshot, and fake-pi's redraw behind it
 
-  // The snapshot is the server's whole screen and history, and the mirror it
-  // was serialized from had already been written every byte being held. Kept,
-  // the hold replays over the top of itself on the way back down and history
-  // gains lines that were only ever produced once; dropped, there is nothing
-  // left to replay and the count cannot move. fake-pi's own repaints clear the
-  // screen rather than scroll it, so they add no lines either way.
+  // A queued snapshot would inflate the unread counter by hundreds.
+  const after = Number(/↓ (\d+) new/.exec(await page.locator('#to-bottom').textContent())?.[1] ?? '0')
+  expect(after).toBeLessThan(before + 100)
+
+  // Returning live must not replay the held bytes over the snapshot's history.
   const lines = await scrollbackCount(page)
-  await page.evaluate(() => { const s = document.getElementById('screen'); s.scrollTop = s.scrollHeight })
+  await scrollToBottom(page)
   await expect.poll(() => page.locator('#to-bottom').isHidden()).toBe(true)
   await page.waitForTimeout(600)
   expect(await scrollbackCount(page)).toBe(lines)
@@ -312,33 +253,18 @@ test('a resize snapshot supersedes the hold rather than being replayed over', as
 
 test('a growing scrollback holds output rather than push past a parked reader', async ({ page }) => {
   await ready(page)
-  const ta = page.locator('#screen textarea')
-  await ta.pressSequentially('/lines 600')      // below the cap: nothing exhausted
-  await ta.press('Enter')
-  await settled(page)
+  await fillScrollback(page, 600)               // below the cap: nothing exhausted
 
   await stream(page, 60)
   const trace = await parkAndTrace(page, 0.6)
-  const seen = seenSamples(trace)
-
-  expect(seen.length).toBeGreaterThan(0)
-  expect(seen[0].head).toMatch(/(?:scrollback|stream) line \d+/)
-
   // Below the cap the buffer still grows, but held output does not render:
   // the reader is parked over a terminal that has paused.
-  const heights = trace.map(s => s.height)
-  expect(Math.max(...heights)).toBe(Math.min(...heights))
-  const tops = trace.map(s => s.top)
-  expect(Math.max(...tops)).toBe(Math.min(...tops))
-  expect(maxHeadShift(trace)).toBe(0)
+  expectFrozenTrace(trace)
 
   await expect(page.locator('#to-bottom')).toContainText(/\d+ new/)
 
   // The flush lands the held rows: growth resumes, beneath and unseen.
   const before = trace[trace.length - 1].height
-  await page.evaluate(() => {
-    const screen = document.getElementById('screen')
-    screen.scrollTop = screen.scrollHeight
-  })
+  await scrollToBottom(page)
   await expect.poll(() => page.evaluate(() => document.getElementById('screen').scrollHeight)).toBeGreaterThan(before)
 })

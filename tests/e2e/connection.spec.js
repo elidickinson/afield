@@ -1,5 +1,5 @@
 // Losing and regaining the socket, and picking up a new build.
-import { test, expect, spySocket, sentFrames, ready, fillScrollback, scrollbackCount } from './helpers.js'
+import { test, expect, spySocket, sentFrames, ready, scrollbackCount } from './helpers.js'
 
 test('reconnect keeps the screen up, and rejoins the same session', async ({ page }) => {
   await ready(page)
@@ -98,27 +98,15 @@ test('losing the connection is visible without opening anything', async ({ page 
   await expect(page.locator('#conn')).toBeHidden({ timeout: 10_000 })
 })
 
-test('reloading keeps the history above the screen, not just the screen', async ({ page }) => {
-  await ready(page)
-  await fillScrollback(page)
-  const before = await scrollbackCount(page)
-  expect(before).toBeGreaterThan(10)
-
-  // A reload is a fresh terminal with nothing in it, so whatever comes back has
-  // to arrive in the snapshot. pi cannot page itself; this is the only history.
-  await page.reload()
-  await ready(page)
-  await expect.poll(() => scrollbackCount(page)).toBeGreaterThan(10)
-})
-
-test('thousands of lines of history survive a reload', async ({ page }) => {
+test('over a thousand lines of history survive a reload', async ({ page }) => {
   await ready(page)
   const ta = page.locator('#screen textarea')
-  await ta.pressSequentially('/lines 3000')
+  await ta.pressSequentially('/lines 1100')
   await ta.press('Enter')
-  await expect.poll(() => scrollbackCount(page)).toBeGreaterThan(2900)
+  await expect.poll(() => scrollbackCount(page)).toBeGreaterThan(1050)
 
+  // A reload is a fresh terminal, so this history must come back in the
+  // server's snapshot. More than 1,000 lines also catches the old core cap.
   await page.reload()
-  await ready(page)
-  await expect.poll(() => scrollbackCount(page)).toBeGreaterThan(2900)
+  await expect.poll(() => scrollbackCount(page)).toBeGreaterThan(1050)
 })

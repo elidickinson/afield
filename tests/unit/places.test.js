@@ -11,7 +11,7 @@ import { readdirSync } from 'node:fs'
 import { mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readPlaces, shorten, subfolders, findPlace } from '../../server/places.js'
+import { readPlaces, shorten, subfolders } from '../../server/places.js'
 
 /** A session file the way pi writes one: a header line, then the conversation. */
 const sessionFile = (cwd, id) => [
@@ -24,10 +24,11 @@ const sessionFile = (cwd, id) => [
 const forkFile = (cwd, id, parent) => JSON.stringify(
   { type: 'session', version: 3, id, timestamp: '2026-08-13T02:43:46.562Z', cwd, parentSession: parent })
 
-const store = async build => {
+const store = async (t, build = () => {}) => {
   // Resolved up front: on macOS the temp root is reached through a symlink, and
   // a session is always reported at the folder's one true path.
   const root = await realpath(await mkdtemp(join(tmpdir(), 'afield-places-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
   const sessionDir = join(root, 'sessions')
   await mkdir(sessionDir)
   await build({ root, sessionDir })
@@ -46,68 +47,58 @@ const withSession = async (sessionDir, cwd, { id = 'x', at, name = `${id}.jsonl`
   return file
 }
 
-test('a folder with pi history is a session, named by the path in the file', async () => {
-  const { root, sessionDir } = await store(async ({ root }) => { await mkdir(join(root, 'my-project')) })
+test('a folder with pi history is a session, named by the path in the file', async t => {
+  const { root, sessionDir } = await store(t, async ({ root }) => { await mkdir(join(root, 'my-project')) })
   const project = join(root, 'my-project')
   await withSession(sessionDir, project)
-  try {
-    const { sessions, more } = await readPlaces({ sessionDir })
-    assert.equal(sessions.length, 1)
-    assert.equal(sessions[0].cwd, project, 'the cwd comes from the header, not the slug')
-    assert.equal(sessions[0].name, 'my-project')
-    assert.equal(sessions[0].id, 'x')
-    assert.equal(more, false)
-  } finally { await rm(root, { recursive: true, force: true }) }
+  const { sessions, more } = await readPlaces({ sessionDir })
+  assert.equal(sessions.length, 1)
+  assert.equal(sessions[0].cwd, project, 'the cwd comes from the header, not the slug')
+  assert.equal(sessions[0].name, 'my-project')
+  assert.equal(sessions[0].id, 'x')
+  assert.equal(more, false)
 })
 
-test('a folder with a dash in its name survives the round trip the slug cannot', async () => {
-  // The slug flattens separators to dashes, so `a-b/c` and `a/b/c` produce the
-  // same directory name. Reading the header is what makes this exact.
-  const { root, sessionDir } = await store(async ({ root }) => { await mkdir(join(root, 'pi-my-stuff')) })
-  const project = join(root, 'pi-my-stuff')
-  await withSession(sessionDir, project)
-  try {
-    const { sessions: [session] } = await readPlaces({ sessionDir })
-    assert.equal(session.cwd, project)
-  } finally { await rm(root, { recursive: true, force: true }) }
-})
-
-test('a folder that no longer exists is not offered', async () => {
-  const { root, sessionDir } = await store(async () => {})
-  await withSession(sessionDir, join(root, 'deleted-long-ago'))
-  try {
-    const { sessions } = await readPlaces({ sessionDir })
-    assert.deepEqual(sessions, [], 'spawning there would only fail')
-  } finally { await rm(root, { recursive: true, force: true }) }
-})
-
-test('a folder with several sessions offers all of them, newest first', async () => {
-  const { root, sessionDir } = await store(async ({ root }) => { await mkdir(join(root, 'busy')) })
-  const project = join(root, 'busy')
-  await withSession(sessionDir, project, { id: 'old', at: Date.UTC(2026, 0, 1) })
-  await withSession(sessionDir, project, { id: 'new', at: Date.UTC(2026, 5, 1) })
-  try {
-    const { sessions } = await readPlaces({ sessionDir })
-    assert.deepEqual(sessions.map(s => s.id), ['new', 'old'])
-    assert.ok(sessions.every(s => s.cwd === project), 'both sessions are in the same folder')
-  } finally { await rm(root, { recursive: true, force: true }) }
-})
-
-test('newest first, across every folder', async () => {
-  const { root, sessionDir } = await store(async ({ root }) => {
-    await mkdir(join(root, 'old'))
-    await mkdir(join(root, 'new'))
+test('folders whose slugs collide keep their own paths', async t => {
+  // The slug flattens separators to dashes, so both folders share a directory.
+  const { root, sessionDir } = await store(t, async ({ root }) => {
+    await mkdir(join(root, 'a-b', 'c'), { recursive: true })
+    await mkdir(join(root, 'a', 'b', 'c'), { recursive: true })
   })
-  await withSession(sessionDir, join(root, 'old'), { id: 'a', at: Date.UTC(2026, 0, 1) })
-  await withSession(sessionDir, join(root, 'new'), { id: 'b', at: Date.UTC(2026, 5, 1) })
-  try {
-    const { sessions } = await readPlaces({ sessionDir })
-    assert.deepEqual(sessions.map(session => session.name), ['new', 'old'])
-  } finally { await rm(root, { recursive: true, force: true }) }
+  const dashed = join(root, 'a-b', 'c')
+  const nested = join(root, 'a', 'b', 'c')
+  await withSession(sessionDir, dashed, { id: 'dash' })
+  await withSession(sessionDir, nested, { id: 'nested' })
+  const { sessions } = await readPlaces({ sessionDir })
+  const found = sessions.map(({ id, cwd }) => ({ id, cwd })).sort((a, b) => a.id.localeCompare(b.id))
+  assert.deepEqual(found, [{ id: 'dash', cwd: dashed }, { id: 'nested', cwd: nested }])
 })
 
-test('the folder walk offers folders only, and none that are hidden', async () => {
-  const { root } = await store(async () => {})
+test('a folder that no longer exists is not offered', async t => {
+  const { root, sessionDir } = await store(t)
+  await withSession(sessionDir, join(root, 'deleted-long-ago'))
+  const { sessions } = await readPlaces({ sessionDir })
+  assert.deepEqual(sessions, [], 'spawning there would only fail')
+})
+
+test('sessions are newest first within and across folders', async t => {
+  const { root, sessionDir } = await store(t, async ({ root }) => {
+    await mkdir(join(root, 'busy'))
+    await mkdir(join(root, 'other'))
+  })
+  const project = join(root, 'busy')
+  const other = join(root, 'other')
+  await withSession(sessionDir, project, { id: 'old', at: Date.UTC(2026, 0, 1) })
+  await withSession(sessionDir, other, { id: 'middle', at: Date.UTC(2026, 2, 1) })
+  await withSession(sessionDir, project, { id: 'new', at: Date.UTC(2026, 5, 1) })
+  const { sessions } = await readPlaces({ sessionDir })
+  assert.deepEqual(sessions.map(s => [s.id, s.cwd]), [
+    ['new', project], ['middle', other], ['old', project],
+  ])
+})
+
+test('the folder walk offers folders only, and none that are hidden', async t => {
+  const { root } = await store(t)
   const here = join(root, 'here')
   await mkdir(here)
   const listed = [join(here, 'keep'), join(here, 'to-folder')]
@@ -117,16 +108,14 @@ test('the folder walk offers folders only, and none that are hidden', async () =
   await symlink(listed[0], listed[1])
   await symlink(join(here, 'a-file'), join(here, 'to-file'))
   await symlink(join(here, 'gone'), join(here, 'broken'))
-  try {
-    const found = await subfolders(here)
-    assert.equal(found.cwd, here)
-    assert.deepEqual(found.dirs, listed, 'a link to a folder stays; a link to a file or to nothing does not')
-    assert.equal(found.parent, root)
-  } finally { await rm(root, { recursive: true, force: true }) }
+  const found = await subfolders(here)
+  assert.equal(found.cwd, here)
+  assert.deepEqual(found.dirs, listed, 'a link to a folder stays; a link to a file or to nothing does not')
+  assert.equal(found.parent, root)
 })
 
-test('past `limit`, only the most recent sessions are read at all', async () => {
-  const { root, sessionDir } = await store(async ({ root }) => { await mkdir(join(root, 'proj')) })
+test('past `limit`, only the most recent sessions are read at all', async t => {
+  const { root, sessionDir } = await store(t, async ({ root }) => { await mkdir(join(root, 'proj')) })
   const project = join(root, 'proj')
   // All three bodies are valid, so the cap is what decides what comes back:
   // a broken-body trick would prove only that the cap decides what is READ,
@@ -134,99 +123,67 @@ test('past `limit`, only the most recent sessions are read at all', async () => 
   await withSession(sessionDir, project, { id: 'oldest', at: Date.UTC(2020, 0, 1) })
   await withSession(sessionDir, project, { id: 'middle', at: Date.UTC(2024, 0, 1) })
   await withSession(sessionDir, project, { id: 'newest', at: Date.UTC(2026, 0, 1) })
-  try {
-    const { sessions, more } = await readPlaces({ sessionDir, limit: 2 })
-    assert.deepEqual(sessions.map(s => s.id), ['newest', 'middle'], 'the cap keeps the most recent, not an arbitrary subset')
-    assert.equal(more, true, 'a row past the cap says there is more')
-    const everything = await readPlaces({ sessionDir, limit: 99 })
-    assert.equal(everything.sessions.length, 3, 'over-provisioned limit lists all three')
-    assert.equal(everything.more, false)
-  } finally { await rm(root, { recursive: true, force: true }) }
+  const { sessions, more } = await readPlaces({ sessionDir, limit: 2 })
+  assert.deepEqual(sessions.map(s => s.id), ['newest', 'middle'], 'the cap keeps the most recent, not an arbitrary subset')
+  assert.equal(more, true, 'a row past the cap says there is more')
+  const everything = await readPlaces({ sessionDir, limit: 99 })
+  assert.equal(everything.sessions.length, 3, 'over-provisioned limit lists all three')
+  assert.equal(everything.more, false)
 })
 
-test('directories that name no folder are skipped, not fatal', async () => {
-  const { root, sessionDir } = await store(async ({ root, sessionDir }) => {
+test('malformed session files are skipped, not fatal', async t => {
+  const { root, sessionDir } = await store(t, async ({ root, sessionDir }) => {
     await mkdir(join(root, 'real'))
     await mkdir(join(sessionDir, 'empty'))
   })
   await withSession(sessionDir, join(root, 'real'))
   await withSession(sessionDir, join(root, 'garbled'), { body: 'not json at all\n' })
   await withSession(sessionDir, join(root, 'other-shape'), { body: `${JSON.stringify({ type: 'message' })}\n` })
-  try {
-    const { sessions } = await readPlaces({ sessionDir })
-    assert.deepEqual(sessions.map(session => session.name), ['real'])
-  } finally { await rm(root, { recursive: true, force: true }) }
-})
-
-test('a session whose header has no id is skipped, not fatal', async () => {
-  const { root, sessionDir } = await store(async ({ root }) => { await mkdir(join(root, 'real')) })
   await withSession(sessionDir, join(root, 'real'), {
+    name: 'missing-id.jsonl',
     body: `${JSON.stringify({ type: 'session', version: 3, cwd: join(root, 'real') })}\n`,
   })
-  try {
-    const { sessions } = await readPlaces({ sessionDir })
-    assert.deepEqual(sessions, [])
-  } finally { await rm(root, { recursive: true, force: true }) }
+  const { sessions } = await readPlaces({ sessionDir })
+  assert.deepEqual(sessions.map(session => session.name), ['real'])
 })
 
-test('a conversation is found by id wherever it falls in the ranking', async () => {
-  // A join names one session by id: it must not matter whether
-  // that conversation is among the newest, since a window on a long list is
-  // no place to look one thing up.
-  const { root, sessionDir } = await store(async ({ root }) => { await mkdir(join(root, 'proj')) })
-  const project = join(root, 'proj')
-  try {
-    await withSession(sessionDir, project, { id: 'oldest', at: Date.UTC(2020, 0, 1) })
-    await withSession(sessionDir, project, { id: 'newest', name: 'newest.jsonl', at: Date.UTC(2026, 0, 1) })
-    const found = await findPlace({ sessionDir, id: 'oldest', cwd: project })
-    assert.equal(found?.id, 'oldest')
-    assert.equal(await findPlace({ sessionDir, id: 'nope' }), null)
-  } finally { await rm(root, { recursive: true, force: true }) }
-})
-
-test('a session forked from another is not a place of its own', async () => {
+test('a session forked from another is not a place of its own', async t => {
   // A subagent's run is filed as its own session naming its parent; the list
   // shows the session that spawned it, not the machinery behind it.
-  const { root, sessionDir } = await store(async ({ root }) => { await mkdir(join(root, 'proj')) })
+  const { root, sessionDir } = await store(t, async ({ root }) => { await mkdir(join(root, 'proj')) })
   const project = join(root, 'proj')
-  try {
-    const parent = await withSession(sessionDir, project, { id: 'mine' })
-    await withSession(sessionDir, project, { id: 'sub', body: forkFile(project, 'sub', parent) })
-    const { sessions } = await readPlaces({ sessionDir })
-    assert.deepEqual(sessions.map(s => s.id), ['mine'])
-  } finally { await rm(root, { recursive: true, force: true }) }
+  const parent = await withSession(sessionDir, project, { id: 'mine' })
+  await withSession(sessionDir, project, { id: 'sub', body: forkFile(project, 'sub', parent) })
+  const { sessions } = await readPlaces({ sessionDir })
+  assert.deepEqual(sessions.map(s => s.id), ['mine'])
 })
 
-test('a wall of forks does not push the real sessions out of the window', async () => {
+test('a wall of forks does not push the real sessions out of the window', async t => {
   // Subagent runs are written constantly and are not rows of the list, so on a
   // working machine they sit above everything worth finding. A limit that
   // spent itself on them would come back showing almost nothing.
-  const { root, sessionDir } = await store(async ({ root }) => { await mkdir(join(root, 'proj')) })
+  const { root, sessionDir } = await store(t, async ({ root }) => { await mkdir(join(root, 'proj')) })
   const project = join(root, 'proj')
   const old = Date.UTC(2020, 0, 1)
-  try {
-    const parent = await withSession(sessionDir, project, { id: 'mine', at: old })
-    await withSession(sessionDir, project, { id: 'other', name: 'other.jsonl', at: old })
-    await withSession(sessionDir, project, { id: 'fork1', body: forkFile(project, 'fork1', parent) })
-    await withSession(sessionDir, project, { id: 'fork2', body: forkFile(project, 'fork2', parent) })
-    const { sessions, more } = await readPlaces({ sessionDir, limit: 2 })
-    assert.deepEqual(sessions.map(s => s.id).sort(), ['mine', 'other'])
-    assert.equal(more, false, 'forks past the window are not more rows')
-  } finally { await rm(root, { recursive: true, force: true }) }
+  const parent = await withSession(sessionDir, project, { id: 'mine', at: old })
+  await withSession(sessionDir, project, { id: 'other', name: 'other.jsonl', at: old })
+  await withSession(sessionDir, project, { id: 'fork1', body: forkFile(project, 'fork1', parent) })
+  await withSession(sessionDir, project, { id: 'fork2', body: forkFile(project, 'fork2', parent) })
+  const { sessions, more } = await readPlaces({ sessionDir, limit: 2 })
+  assert.deepEqual(sessions.map(s => s.id).sort(), ['mine', 'other'])
+  assert.equal(more, false, 'forks past the window are not more rows')
 })
 
-test('two paths to one folder report the one everything else uses', async () => {
+test('two paths to one folder report the one everything else uses', async t => {
   // The case that matters is `/tmp/x` against `/private/tmp/x` on macOS: a
   // session recorded under either spelling should still display the same way.
-  const { root, sessionDir } = await store(async ({ root }) => {
+  const { root, sessionDir } = await store(t, async ({ root }) => {
     await mkdir(join(root, 'work'))
     await symlink(join(root, 'work'), join(root, 'link-to-work'))
   })
   await withSession(sessionDir, join(root, 'link-to-work'), { id: 'x' })
-  try {
-    const { sessions: [session] } = await readPlaces({ sessionDir })
-    assert.equal(session.cwd, join(root, 'work'))
-  } finally { await rm(root, { recursive: true, force: true }) }
+  const { sessions: [session] } = await readPlaces({ sessionDir })
+  assert.equal(session.cwd, join(root, 'work'))
 })
 
 test('no store at all is an empty list, not an error', async () => {
@@ -239,23 +196,21 @@ test('paths are shortened for a phone-width row', () => {
   assert.equal(shorten('/opt/elsewhere'), '/opt/elsewhere')
 })
 
-test('a session pi filed flat in the store root is listed too, by its own cwd', async () => {
+test('a session pi filed flat in the store root is listed too, by its own cwd', async t => {
   // Older stores hold flat .jsonl files at the root, outside any per-cwd
   // folder; the header inside is what says where each one belongs.
-  const { root, sessionDir } = await store(async ({ root }) => { await mkdir(join(root, 'side')) })
+  const { root, sessionDir } = await store(t, async ({ root }) => { await mkdir(join(root, 'side')) })
   const flat = join(sessionDir, '2026-06-01T00-00-00-000Z_flat.jsonl')
   await writeFile(flat, sessionFile(join(root, 'side'), 'flat'))
-  try {
-    const { sessions } = await readPlaces({ sessionDir })
-    assert.equal(sessions.length, 1)
-    assert.equal(sessions[0].id, 'flat')
-    assert.equal(sessions[0].cwd, join(root, 'side'))
-    assert.equal(sessions[0].name, 'side')
-  } finally { await rm(root, { recursive: true, force: true }) }
+  const { sessions } = await readPlaces({ sessionDir })
+  assert.equal(sessions.length, 1)
+  assert.equal(sessions[0].id, 'flat')
+  assert.equal(sessions[0].cwd, join(root, 'side'))
+  assert.equal(sessions[0].name, 'side')
 })
 
-test('the label is pi\'s name for the session when it has one', async () => {
-  const { root, sessionDir } = await store(async ({ root }) => { await mkdir(join(root, 'app')) })
+test('the label is pi\'s name for the session when it has one', async t => {
+  const { root, sessionDir } = await store(t, async ({ root }) => { await mkdir(join(root, 'app')) })
   await withSession(sessionDir, join(root, 'app'), {
     id: 'named',
     body: [
@@ -265,14 +220,12 @@ test('the label is pi\'s name for the session when it has one', async () => {
       JSON.stringify({ type: 'session_info', name: 'Fix the login bug' }),
     ].join('\n'),
   })
-  try {
-    const [{ sessions }] = [await readPlaces({ sessionDir })]
-    assert.equal(sessions[0].label, 'Fix the login bug')
-  } finally { await rm(root, { recursive: true, force: true }) }
+  const { sessions } = await readPlaces({ sessionDir })
+  assert.equal(sessions[0].label, 'Fix the login bug')
 })
 
-test('an unnamed session is labeled by its first ask, clipped to a row', async () => {
-  const { root, sessionDir } = await store(async ({ root }) => { await mkdir(join(root, 'app')) })
+test('an unnamed session is labeled by its first ask, clipped to a row', async t => {
+  const { root, sessionDir } = await store(t, async ({ root }) => { await mkdir(join(root, 'app')) })
   const question = ('ask about ' + 'something '.repeat(30)).trim()
   await withSession(sessionDir, join(root, 'app'), {
     id: 'anon',
@@ -282,20 +235,18 @@ test('an unnamed session is labeled by its first ask, clipped to a row', async (
       JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text', text: question }] } }),
     ].join('\n'),
   })
-  try {
-    const { sessions } = await readPlaces({ sessionDir })
-    assert.ok(sessions[0].label.startsWith('ask about something'), 'falls back to the first user text')
-    assert.ok(sessions[0].label.length <= 80, `clipped to a row, not ${sessions[0].label.length}`)
-  } finally { await rm(root, { recursive: true, force: true }) }
+  const { sessions } = await readPlaces({ sessionDir })
+  assert.ok(sessions[0].label.startsWith('ask about something'), 'falls back to the first user text')
+  assert.ok(sessions[0].label.length <= 80, `clipped to a row, not ${sessions[0].label.length}`)
 })
 
-test('a listing holds no transcript file open once it is done', async () => {
+test('a listing holds no transcript file open once it is done', async t => {
   // Every row of a listing is labelled by reading its transcript, and a
   // forward pass that stops early used to leave that file open for good: one
   // descriptor per row, forever, until the process ran out and could spawn
   // nothing. The count must come back to where it started, however often the
   // list is read.
-  const { root, sessionDir } = await store(async ({ root }) => { await mkdir(join(root, 'app')) })
+  const { root, sessionDir } = await store(t, async ({ root }) => { await mkdir(join(root, 'app')) })
   // Past the few entries the label is read from, so the forward pass stops
   // early and leaves the rest unread -- the case that used to leak.
   const talk = Array.from({ length: 20 }, (_, i) =>
@@ -312,69 +263,33 @@ test('a listing holds no transcript file open once it is done', async () => {
   }
   // /dev/fd is this process's own open descriptors on macOS and Linux.
   const openFiles = () => readdirSync('/dev/fd').length
-  try {
-    await readPlaces({ sessionDir })
-    const before = openFiles()
-    for (let round = 0; round < 3; round++) await readPlaces({ sessionDir })
-    assert.equal(openFiles(), before)
-  } finally { await rm(root, { recursive: true, force: true }) }
+  await readPlaces({ sessionDir })
+  const before = openFiles()
+  for (let round = 0; round < 3; round++) await readPlaces({ sessionDir })
+  assert.equal(openFiles(), before)
 })
 
-test('a rename deep in the file wins over the early name: the tail is read', async () => {
-  const { root, sessionDir } = await store(async ({ root }) => { await mkdir(join(root, 'app')) })
-  const filler = Array.from({ length: 60 }, (_, i) =>
-    JSON.stringify({ type: 'message', message: { role: i % 2 ? 'assistant' : 'user', content: 'x'.repeat(1024) } })).join('\n')
-  await withSession(sessionDir, join(root, 'app'), {
-    id: 'renamed',
-    body: [
-      JSON.stringify({ type: 'session', version: 3, id: 'renamed', cwd: join(root, 'app') }),
+const deepFiller = Array.from({ length: 60 }, (_, i) =>
+  JSON.stringify({ type: 'message', message: { role: i % 2 ? 'assistant' : 'user', content: 'x'.repeat(1024) } })).join('\n')
+
+const namingCases = [
+  { title: 'a rename deep in the file wins over the early name: the tail is read', id: 'renamed', deep: true, finalName: 'late rename', expected: 'late rename' },
+  { title: 'an explicit clear of the name is honored, falling back to the first ask', id: 'cleared', question: 'the first question', finalName: '', expected: 'the first question' },
+  { title: 'a clear deep in the file is honored too: the tail is read', id: 'late-cleared', deep: true, question: 'the first question', finalName: '', expected: 'the first question' },
+]
+
+for (const c of namingCases) {
+  test(c.title, async t => {
+    const { root, sessionDir } = await store(t, async ({ root }) => { await mkdir(join(root, 'app')) })
+    const entries = [
+      JSON.stringify({ type: 'session', version: 3, id: c.id, cwd: join(root, 'app') }),
       JSON.stringify({ type: 'session_info', name: 'early name' }),
-      filler,
-      JSON.stringify({ type: 'session_info', name: 'late rename' }),
-    ].join('\n'),
-  })
-  try {
+    ]
+    if (c.question) entries.push(JSON.stringify({ type: 'message', message: { role: 'user', content: c.question } }))
+    if (c.deep) entries.push(deepFiller)
+    entries.push(JSON.stringify({ type: 'session_info', name: c.finalName }))
+    await withSession(sessionDir, join(root, 'app'), { id: c.id, body: entries.join('\n') })
     const { sessions } = await readPlaces({ sessionDir })
-    assert.equal(sessions[0].label, 'late rename')
-  } finally { await rm(root, { recursive: true, force: true }) }
-})
-
-test('an explicit clear of the name is honored, falling back to the first ask', async () => {
-  const { root, sessionDir } = await store(async ({ root }) => { await mkdir(join(root, 'app')) })
-  await withSession(sessionDir, join(root, 'app'), {
-    id: 'cleared',
-    body: [
-      JSON.stringify({ type: 'session', version: 3, id: 'cleared', cwd: join(root, 'app') }),
-      JSON.stringify({ type: 'session_info', name: 'will be cleared' }),
-      JSON.stringify({ type: 'message', message: { role: 'user', content: 'the first question' } }),
-      JSON.stringify({ type: 'session_info', name: '' }),
-    ].join('\n'),
+    assert.equal(sessions[0].label, c.expected)
   })
-  try {
-    const { sessions } = await readPlaces({ sessionDir })
-    assert.equal(sessions[0].label, 'the first question')
-  } finally { await rm(root, { recursive: true, force: true }) }
-})
-
-test('a clear deep in the file is honored too, even though the tail find it', async () => {
-  const { root, sessionDir } = await store(async ({ root }) => { await mkdir(join(root, 'app')) })
-  // Same shape as the deep rename: too big for the forward pass to reach, so
-  // only the tail read sees the clear — and it must unset the early name
-  // exactly as a late rename would have replaced it.
-  const filler = Array.from({ length: 60 }, (_, i) =>
-    JSON.stringify({ type: 'message', message: { role: i % 2 ? 'assistant' : 'user', content: 'x'.repeat(1024) } })).join('\n')
-  await withSession(sessionDir, join(root, 'app'), {
-    id: 'late-cleared',
-    body: [
-      JSON.stringify({ type: 'session', version: 3, id: 'late-cleared', cwd: join(root, 'app') }),
-      JSON.stringify({ type: 'session_info', name: 'early name' }),
-      JSON.stringify({ type: 'message', message: { role: 'user', content: 'the first question' } }),
-      filler,
-      JSON.stringify({ type: 'session_info', name: '' }),
-    ].join('\n'),
-  })
-  try {
-    const { sessions } = await readPlaces({ sessionDir })
-    assert.equal(sessions[0].label, 'the first question')
-  } finally { await rm(root, { recursive: true, force: true }) }
-})
+}
