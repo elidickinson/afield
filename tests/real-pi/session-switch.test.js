@@ -43,7 +43,8 @@ test('pi /new and resume change conversation without changing the running termin
     pi: {
       command: process.env.AFIELD_PI ?? 'pi',
       args: ['-ne', '--offline', '--no-builtin-tools', '--no-skills', '--no-prompt-templates',
-        '--no-themes', '--no-context-files', '--no-approve', '-e', resolve('tests/real-pi/fixture-extension.ts')],
+        '--no-themes', '--no-context-files', '--no-approve', '-e', resolve('tests/real-pi/fixture-extension.ts'),
+        '-e', resolve('pi-extensions/elastic-footer.ts')],
     },
   })
   const viewers = []

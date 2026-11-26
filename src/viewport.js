@@ -105,11 +105,6 @@ export function horizontalLayout(s) {
  * rows standalone buys. The bottom inset sits inside the viewport and must be
  * reserved.
  *
- * `stripHeight` is the status strip's row, when it is visible. It lives under
- * the keys inside the bar: the home-indicator band absorbs it when it fits, so
- * the bar keeps its height and the terminal keeps every row; where there is no
- * band (keyboard up, or no insets at all) the bar grows by exactly the strip.
- *
  * The keyboard is the gap between the layout and visual viewports. Once it is
  * up, `s.down`, the width's last keyboard-down reading (see readViewport),
  * sizes the grid and lifts the keys. Chrome on Android drops the bottom inset
@@ -121,7 +116,7 @@ export function horizontalLayout(s) {
  * the key bar lifts its keys clear of it. iOS reports the same inset with the
  * keyboard up and keeps the window height, so nothing is hidden there.
  */
-export function deriveLayout(s, { stripHeight = 0 } = {}) {
+export function deriveLayout(s) {
   // iOS standalone can report negative heights even after a resize settles.
   if (!validVisualHeight(s.visualHeight)) return null
   const down = s.down ?? s
@@ -140,8 +135,8 @@ export function deriveLayout(s, { stripHeight = 0 } = {}) {
   // of the indicator — reserving it below the bar instead just leaves a gap.
   const bottomReserve = k.insetBottom + BOTTOM_CLEARANCE
   const bottomInset = keyboardUp ? 0 : bottomReserve
-  const keyBarHeight = Math.max(KEY_BAR_H + bottomInset, KEY_BAR_H + stripHeight) + lift
-  const keyBarPadBottom = Math.max(0, bottomInset - stripHeight) + lift
+  const keyBarHeight = KEY_BAR_H + bottomInset + lift
+  const keyBarPadBottom = bottomInset + lift
 
   return {
     keyboardHeight,

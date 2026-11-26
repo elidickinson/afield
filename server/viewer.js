@@ -4,7 +4,7 @@
 // bytes when a client socket filled. So there are exactly three things a slow
 // viewer may do here — catch up, or be disconnected — and skipping bytes is not
 // among them. A disconnect is visible and recoverable; a gap is neither.
-import { OUTPUT, SET_TITLE, SET_SIZE, FOOTER } from './protocol.js'
+import { OUTPUT, SET_TITLE, SET_SIZE } from './protocol.js'
 
 // Enough that a phone stalling through a tunnel for a few seconds rides it out,
 // small enough that one dead socket cannot grow into the process's problem.
@@ -60,9 +60,6 @@ export class Viewer {
   /** The grid the PTY actually has, which is not always the one this viewer
    *  asked for: the narrowest viewer wins and the rest render smaller. */
   sendSize({ cols, rows }) { this.send(SET_SIZE, JSON.stringify({ columns: cols, rows })) }
-
-  /** The status strip's state, as the extension reported it. */
-  footer(state) { this.send(FOOTER, JSON.stringify(state)) }
 
   close(code, reason) { if (this.open) this.ws.close(code, reason) }
 }

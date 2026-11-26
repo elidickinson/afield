@@ -3,8 +3,7 @@
 // viewer could take the rest down with it.
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
-import { connect } from 'node:net'
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join as pathJoin } from 'node:path'
 import { WebSocket } from 'ws'
@@ -164,83 +163,6 @@ const viewer = (url, columns, rows) => {
 }
 
 const settle = (ms = 500) => new Promise(resolve => setTimeout(resolve, ms))
-
-/** Report the status strip, as the extension does: one connection, one object. */
-const report = (footerSocket, state) => new Promise((resolve, reject) => {
-  const sock = connect(footerSocket)
-  sock.on('error', reject)
-  sock.on('close', resolve)
-  sock.end(`${JSON.stringify(state)}\n`)
-})
-
-test('the status strip: relayed as reported, replayed to latecomers', async () => {
-  const dir = await mkdtemp(pathJoin(tmpdir(), 'afield-footer-'))
-  const footerSocket = pathJoin(dir, 'footer.sock')
-  const { server, url } = await start('sh', ['-c', 'sleep 60'], { footerSocket })
-  const frames = []
-  const stripViewer = () => {
-    const ws = new WebSocket(url, ['tty'])
-    let ready = false
-    ws.on('open', () => ws.send(JSON.stringify({ columns: 50, rows: 20 })))
-    ws.on('message', d => {
-      const buf = Buffer.from(d)
-      if (buf[0] === 0x30) ready = true
-      if (buf[0] === 0x34) frames.push(buf.subarray(1).toString())
-    })
-    return { ready: () => ready, close: () => ws.close() }
-  }
-  try {
-    const first = stripViewer()
-    await until(first.ready, 'the first viewer admission')
-    assert.equal(frames.length, 0, 'nothing until the program reports one')
-
-    const initial = { provider: 'a', id: 'one', thinking: null }
-    await report(footerSocket, initial)
-    await until(() => frames.length === 1, 'the first status report')
-    assert.deepEqual(frames, [JSON.stringify(initial)])
-
-    const changed = { provider: 'a', id: 'one', thinking: 'max' }
-    await report(footerSocket, changed)
-    await until(() => frames.length === 2, 'the changed status report')
-    assert.deepEqual(frames, [JSON.stringify(initial), JSON.stringify(changed)])
-
-    // A report that is not a state is nothing a strip can draw.
-    await report(footerSocket, { thinking: 'max' })
-    const afterInvalid = { provider: 'barrier', id: 'barrier', thinking: null }
-    await report(footerSocket, afterInvalid)
-    await until(() => frames.length === 3, 'the status report after the invalid one')
-    assert.deepEqual(frames, [JSON.stringify(initial), JSON.stringify(changed), JSON.stringify(afterInvalid)])
-
-    // The report is one line of state, not a stream to buffer.
-    await report(footerSocket, { provider: 'x'.repeat(4096), id: 'one', thinking: null })
-    const afterLarge = { provider: 'barrier-2', id: 'barrier-2', thinking: null }
-    await report(footerSocket, afterLarge)
-    await until(() => frames.length === 4, 'the status report after the oversized one')
-    assert.deepEqual(frames, [
-      JSON.stringify(initial), JSON.stringify(changed), JSON.stringify(afterInvalid), JSON.stringify(afterLarge),
-    ])
-
-    // A viewer arriving after the fact gets the latest state after its screen.
-    const beforeLate = frames.length
-    const late = stripViewer()
-    await until(() => frames.length === beforeLate + 1, 'the latest status replay')
-    assert.equal(frames.at(-1), JSON.stringify(afterLarge))
-
-    // No model is a state of its own, relayed like any other: a strip showing
-    // the last one clears on it.
-    const empty = { provider: '', id: '', thinking: null }
-    const beforeEmpty = frames.length
-    await report(footerSocket, empty)
-    await until(() => frames.length === beforeEmpty + 2, 'the empty state reaching both viewers')
-    assert.deepEqual(frames.slice(beforeEmpty), [JSON.stringify(empty), JSON.stringify(empty)])
-    first.close()
-    late.close()
-  } finally {
-    await server.close()
-    await assert.rejects(stat(footerSocket), { code: 'ENOENT' })
-    await rm(dir, { recursive: true, force: true })
-  }
-})
 
 test('attach avoids a second snapshot reset on a grid change', async () => {
   const { server, url } = await start('sh', ['-c', 'printf ready; sleep 30'])

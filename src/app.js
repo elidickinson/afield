@@ -7,6 +7,12 @@ import { readViewport, rememberKeyboardDown, deriveLayout, horizontalLayout, val
 import { keySequence } from './keys.js'
 
 const $ = id => document.getElementById(id)
+const el = (tag, className, ...children) => {
+  const node = document.createElement(tag)
+  if (className) node.className = className
+  node.append(...children)
+  return node
+}
 const app = $('app')
 const viewport = $('viewport')
 const stage = $('stage')
@@ -14,7 +20,6 @@ const screen = $('screen')
 const bar = $('bar')
 const keys = $('keys')
 const pad = $('pad')
-const strip = $('strip')
 const toBottom = $('to-bottom')
 const menu = $('menu')
 const tabs = $('tabs')
@@ -129,22 +134,21 @@ async function refreshTabs() {
   if (!sessions) throw new Error('places response has no sessions')
   if (request !== tabsRequest) return
   const ordered = [...sessions].sort((a, b) => a.startedAt - b.startedAt)
+  const totals = new Map()
+  for (const sess of ordered) totals.set(sess.label, (totals.get(sess.label) ?? 0) + 1)
   const seen = new Map()
   tabs.replaceChildren()
   for (const sess of ordered) {
     const number = (seen.get(sess.label) ?? 0) + 1
     seen.set(sess.label, number)
-    const copies = ordered.filter(other => other.label === sess.label).length
-    const button = document.createElement('button')
     const mark = markOf(sess)
-    button.className = `tab${mark ? ` ${mark}` : ''}`
+    const name = el('span', 'tab-name',
+      ...(mark ? [srOnly(`${mark} `)] : []),
+      `${sess.label}${totals.get(sess.label) > 1 ? ` ${number}` : ''}`,
+    )
+    const button = el('button', `tab${mark ? ` ${mark}` : ''}`, name)
     button.dataset.processId = sess.processId
     if (sess.processId === currentPlace?.processId) button.setAttribute('aria-current', 'true')
-    const name = document.createElement('span')
-    name.className = 'tab-name'
-    if (mark) name.append(srOnly(`${mark} `))
-    name.append(document.createTextNode(`${sess.label}${copies > 1 ? ` ${number}` : ''}`))
-    button.append(name)
     button.addEventListener('click', () => {
       if (!conn.started || sess.processId !== currentPlace?.processId) joinSession(sess)
     })
@@ -214,19 +218,32 @@ const term = new WTerm(screen, {
 
 /** Say which session is on its way, until its screen has something on it. */
 let loadingTimer = null
+function hideLoading() {
+  clearTimeout(loadingTimer)
+  loadingTimer = null
+  loading.hidden = true
+}
 function showLoading(sess) {
   loading.textContent = `Opening ${basename(sess.cwd)}…`
   loading.hidden = false
   // A live screen with no text on it would otherwise keep this up for good.
   clearTimeout(loadingTimer)
-  loadingTimer = setTimeout(() => { loading.hidden = true }, 5_000)
+  loadingTimer = setTimeout(hideLoading, 5_000)
 }
 
 // The old session's screen stays up until the new one's snapshot replaces
 // it, but nothing paints it in between: its socket's frames are dropped.
 function checkLoaded() {
   if (loading.hidden) return
-  if ([...screen.querySelectorAll('.term-row')].some(row => row.textContent.trim())) loading.hidden = true
+  if ([...screen.querySelectorAll('.term-row')].some(row => row.textContent.trim())) hideLoading()
+}
+
+function stopDisconnected() {
+  pendingPlace = null
+  conn.stop()
+  conn.discardInput()
+  hideLoading()
+  showConnection('disconnected')
 }
 
 const conn = new TtydConnection({
@@ -242,16 +259,10 @@ const conn = new TtydConnection({
     // /resume, or a rejoin after a server restart under a new process ID.
     commitPlace({ ...(pendingPlace ?? currentPlace), ...process })
   },
-  // The title is only restated on a fresh admission, and the strip belongs to
-  // whichever program was running before that. Drop it rather than leave the
-  // last one's model and thinking level sitting under a different session;
-  // the new one's own state comes with its screen.
   onTitle: title => {
-    clearFooter()
     document.title = currentPlace ? `${currentPlace.name} — ${currentPlace.path}` : title
   },
   onSize: ({ cols, rows }) => { snapshotPending = true; applyServerSize(cols, rows) },
-  onFooter: showFooter,
   onState: (status, code, reason) => {
     // 'connecting' covers reconnectNow (which closes the old socket so its
     // onclose never fires) as well as every ordinary open.
@@ -263,11 +274,7 @@ const conn = new TtydConnection({
     // refuses it the same way and it can be asked again the same way.
     const refused = pendingPlace ?? (code === POOL_FULL ? currentPlace : null)
     if (status === 'disconnected' && REFUSED(code) && refused) {
-      pendingPlace = null
-      conn.stop()
-      conn.discardInput()
-      loading.hidden = true
-      showConnection('disconnected')
+      stopDisconnected()
       // A full pool is the one refusal this viewer can take back: end a
       // session, ask for this one again.
       if (code === POOL_FULL) return showPoolFull(`${refused.label} opens`, () => joinSession(refused))
@@ -289,11 +296,7 @@ const conn = new TtydConnection({
       }
       if (endedByThisViewer) clearMenuNotice()
       else showMenuNotice(reason || 'terminal ended')
-      conn.stop()
-      conn.discardInput()
-      loading.hidden = true
-      pendingPlace = null
-      showConnection('disconnected')
+      stopDisconnected()
       currentPlace = null
       document.title = 'afield'
       openMenu({ preserveNotice: !endedByThisViewer })
@@ -306,7 +309,6 @@ const conn = new TtydConnection({
 
 /** The menu is hidden by default, so connection state has to live outside it. */
 function showConnection(status) {
-  if (status === 'disconnected') clearFooter()
   $('menu-state').textContent = `${status} · ${BUILD_ID}`
   const bolt = $('conn')
   bolt.textContent = '⚡'
@@ -329,50 +331,6 @@ function showMenuNotice(text) {
 // Published before startup finishes so nothing has to guess when it appears.
 window.afield = { conn, term, state, checkForNewBuild }
 
-// ---------------------------------------------------------------- strip
-
-let footerText = null
-
-/**
- * pi's stats in full, captured by the afield-footer extension and relayed by the
- * server, but only worth a row in standalone: there the strip sits in the
- * home-indicator band and costs nothing while the keyboard is down. In a
- * Safari tab the band is too small and every row is one visible fewer, so the
- * strip stays hidden there entirely.
- */
-function setStripVisibility(visible) {
-  if (strip.hidden === !visible) return
-  // Where the bar changes size for the strip, that must not move the eye:
-  // parked readers keep their position, and a view pinned to the live screen
-  // stays pinned (sizeScreen's own bottom-pinning does that).
-  const pinned = atBottom()
-  const top = screen.scrollTop
-  strip.hidden = !visible
-  applyLayout()
-  if (!pinned) screen.scrollTop = top
-}
-
-function clearFooter() {
-  footerText = null
-  strip.textContent = ''
-  setStripVisibility(false)
-}
-
-function showFooter(state) {
-  // Standalone only. `navigator.standalone` is a stable fact of how the page
-  // was opened, so checking it here without storing it is enough. In a Safari
-  // tab the strip is never even drawn: it would cost a row for no gain.
-  if (!readViewport().standalone) return
-  // No model is a state of its own: the strip clears rather than keeping the
-  // last session's model on screen under this one.
-  if (!state.id) return clearFooter()
-  // The line is of this client's making: pi's own footer is truncated at this
-  // width, so the model is named in full nowhere else.
-  footerText = `${state.provider}/${state.id}${state.thinking ? ` - ${state.thinking}` : ''}`
-  strip.textContent = footerText
-  setStripVisibility(true)
-}
-
 // ---------------------------------------------------------------- layout
 
 /** Size the app to the visual viewport — the space above the keyboard. */
@@ -387,7 +345,7 @@ function applyLayout() {
   if (!validVisualHeight(height)) return null
   if (height >= document.documentElement.clientHeight) window.scrollTo(0, 0)
   const snap = readViewport()
-  const l = deriveLayout(snap, { stripHeight: strip.hidden ? 0 : state.cell.height })
+  const l = deriveLayout(snap)
   if (!l) return null
   if (l.keyboardUp) awaitingKeyboard = false
   app.style.height = `${l.appHeight}px`
@@ -458,6 +416,7 @@ function sizeScreen() {
 const QUIET_MS = 120
 let lastOutput = 0
 let pendingGrid = null
+let gridTimer = null
 
 function setGrid(cols, rows) {
   pendingGrid = { cols, rows }
@@ -466,10 +425,10 @@ function setGrid(cols, rows) {
 
 function applyPendingGrid() {
   if (!pendingGrid) return
-  clearTimeout(applyPendingGrid.timer)
+  clearTimeout(gridTimer)
   const since = Date.now() - lastOutput
   if (since < QUIET_MS) {
-    applyPendingGrid.timer = setTimeout(applyPendingGrid, QUIET_MS - since)
+    gridTimer = setTimeout(applyPendingGrid, QUIET_MS - since)
     return
   }
   const { cols, rows } = pendingGrid
@@ -569,7 +528,6 @@ function setScale(scale) {
   screen.style.setProperty('--term-font-size', `${state.fontSize}px`)
   screen.style.setProperty('--term-row-height', `${state.cell.height}px`)
   term.refreshCellSize()
-  strip.style.flexBasis = `${state.cell.height}px`
   $('scale-val').textContent = `${Math.round(next * 100)}%`
   const layout = applyLayout()
   // Even without a new app height, the scroller has to match the new cell size.
@@ -637,6 +595,7 @@ function onViewportChange(e) {
 function onVisibilityChange() {
   record(document.hidden ? 'hidden' : 'visible')
   if (document.hidden) return
+  if (tabsEnabled) refreshTabs()
   if (readViewport().standalone && (window.scrollY > 0 || visualViewport.offsetTop > 0)) {
     window.scrollTo(0, 0)
     record('unpan')
@@ -973,19 +932,10 @@ function openMenu({ preserveNotice = false } = {}) {
  * the way ending a program used to need.
  */
 function placePath(sess) {
-  const path = document.createElement('span')
-  path.className = 'place-path'
-  const details = document.createElement('span')
-  details.className = 'place-path-text'
-  details.textContent = `${sess.path} · ${ago(sess.at)}`
-  path.append(details)
-  if (sess.viewers >= 1) {
-    const viewers = document.createElement('span')
-    viewers.className = 'place-watchers'
-    viewers.textContent = `${sess.viewers} watching`
-    path.append(viewers)
-  }
-  return path
+  return el('span', 'place-path',
+    el('span', 'place-path-text', `${sess.path} · ${ago(sess.at)}`),
+    ...(sess.viewers >= 1 ? [el('span', 'place-watchers', `${sess.viewers} watching`)] : []),
+  )
 }
 
 function showPlaces({ sessions, more, offset, here, kinds }) {
@@ -1001,15 +951,9 @@ function showPlaces({ sessions, more, offset, here, kinds }) {
   const starts = [['pi', '+ New pi session'], ['shell', '+ New terminal']]
     .filter(([kind]) => kinds.includes(kind))
   if (starts.length) {
-    const row = document.createElement('div')
-    row.className = 'place-starts'
+    const row = el('div', 'place-starts')
     for (const [kind, label] of starts) {
-      const start = document.createElement('button')
-      start.className = 'place start'
-      const name = document.createElement('span')
-      name.className = 'place-name'
-      name.textContent = label
-      start.append(name)
+      const start = el('button', 'place start', el('span', 'place-name', label))
       start.addEventListener('click', () => showDirs({ sessions, here, kind }))
       row.append(start)
     }
@@ -1032,48 +976,34 @@ function markRunning(row, sess) {
   row.append(srOnly(`${mark} `))
 }
 
-function srOnly(text) {
-  const hidden = document.createElement('span')
-  hidden.className = 'sr-only'
-  hidden.textContent = text
-  return hidden
+const srOnly = text => el('span', 'sr-only', text)
+
+function confirmEnd(sess, onConfirmed = () => endSession(sess)) {
+  if (armedEndId !== sess.processId) return void armEnd(sess.processId)
+  clearEndArm()
+  void onConfirmed()
 }
 
-/** One session row, for the list and for every page appended under it. */
-function sessionRow(sess) {
-  const wrap = document.createElement('div')
-  wrap.className = 'place-row'
+/** One session row, for the list, appended pages, and the full-pool picker. */
+function sessionRow(sess, { onTap = () => joinSession(sess), onEnd = () => confirmEnd(sess), at = sess.at, markHere = true } = {}) {
+  const wrap = el('div', `place-row${sess.running ? ' has-end' : ''}`)
   wrap.dataset.sessionId = sess.id
-  if (sess.running) wrap.classList.add('has-end')
 
-  const row = document.createElement('button')
-  row.className = samePlace(sess, currentPlace) ? 'place here' : 'place'
+  const row = el('button', markHere && samePlace(sess, currentPlace) ? 'place here' : 'place')
   if (sess.running) markRunning(row, sess)
-
-  const name = document.createElement('span')
-  name.className = 'place-name'
   // pi names a session once it has read the first exchange; before that,
   // the label is whatever was first asked, so the row is never bare.
-  name.append(sess.label)
-  row.append(name, placePath(sess))
-  row.addEventListener('click', () => joinSession(sess))
+  row.append(el('span', 'place-name', sess.label), placePath(at === sess.at ? sess : { ...sess, at }))
+  row.addEventListener('click', onTap)
   wrap.append(row)
 
   // Keep the destructive action separate from the join button so it remains
   // keyboard-accessible without nesting interactive controls.
   if (sess.running) {
-    const end = document.createElement('button')
-    end.className = 'place-end'
+    const end = el('button', 'place-end')
     end.dataset.processId = sess.processId
     end.dataset.label = sess.label
-    end.addEventListener('click', () => {
-      if (armedEndId !== sess.processId) {
-        armEnd(sess.processId)
-        return
-      }
-      clearEndArm()
-      void endSession(sess)
-    })
+    end.addEventListener('click', onEnd)
     updateEndControl(sess.processId, end)
     wrap.append(end)
   }
@@ -1194,50 +1124,23 @@ async function showPoolFull(attempt, retry) {
   places.textContent = ''
   const picker = {}
   retryPicker = picker
-  const cancel = document.createElement('button')
-  cancel.className = 'place dir'
-  cancel.textContent = '‹ Cancel'
-  cancel.addEventListener('click', () => { retryPicker = null; openMenu() })
-  places.append(cancel)
-
-  const heading = document.createElement('div')
-  heading.className = 'place-heading pool'
-  heading.textContent = running.length
-    ? `Limit reached (${running.length} running). End one and ${attempt}.`
-    : 'Limit reached. Nothing is running to end.'
-  places.append(heading)
+  places.append(
+    backButton('‹ Cancel', () => { retryPicker = null; openMenu() }),
+    el('div', 'place-heading pool', running.length
+      ? `Limit reached (${running.length} running). End one and ${attempt}.`
+      : 'Limit reached. Nothing is running to end.'),
+  )
 
   for (const sess of running) {
-    const tap = async () => {
-      if (armedEndId !== sess.processId) return armEnd(sess.processId)
-      clearEndArm()
+    const tap = () => confirmEnd(sess, async () => {
       if (await endSession(sess) && retryPicker === picker) {
         retryPicker = null
         await retry()
       }
-    }
-    const wrap = document.createElement('div')
-    wrap.className = 'place-row has-end'
-
-    const row = document.createElement('button')
-    row.className = 'place'
-    markRunning(row, sess)
-    const name = document.createElement('span')
-    name.className = 'place-name'
-    name.textContent = sess.label
+    })
     // What the row's `at` says is when the transcript was touched; the picker
     // is ordered by the last sign of work anywhere in the session.
-    row.append(name, placePath({ ...sess, at: sess.active }))
-    row.addEventListener('click', tap)
-
-    const end = document.createElement('button')
-    end.className = 'place-end'
-    end.dataset.processId = sess.processId
-    end.dataset.label = sess.label
-    end.addEventListener('click', tap)
-    updateEndControl(sess.processId, end)
-    wrap.append(row, end)
-    places.append(wrap)
+    places.append(sessionRow(sess, { onTap: tap, onEnd: tap, at: sess.active, markHere: false }))
   }
 
   if (!running.length) menuView = 'normal'
@@ -1253,6 +1156,21 @@ const ago = at => {
   return `${s / 86400 | 0}d`
 }
 
+function backButton(label, onClick) {
+  const button = el('button', 'place dir', label)
+  button.addEventListener('click', onClick)
+  return button
+}
+
+function dirRow(title, pathText, onClick) {
+  const button = el('button', 'place dir',
+    el('span', 'place-name', title),
+    ...(pathText !== undefined ? [el('span', 'place-path', pathText)] : []),
+  )
+  button.addEventListener('click', onClick)
+  return button
+}
+
 /**
  * Where a brand-new session can go. The server's own folder comes first and
  * is the one chosen by just tapping through; the rest are the folders pi
@@ -1261,42 +1179,16 @@ const ago = at => {
  */
 function showDirs({ sessions, here, kind }) {
   places.textContent = ''
-
-  const back = document.createElement('button')
-  back.className = 'place dir'
-  back.textContent = '‹ Back'
-  back.addEventListener('click', () => refreshPlaces().catch(() => {}))
-  places.append(back)
-
-  const heading = document.createElement('div')
-  heading.className = 'place-heading'
-  heading.textContent = `New ${kind === 'pi' ? 'pi session' : 'terminal'} in:`
-  places.append(heading)
+  places.append(
+    backButton('‹ Back', () => refreshPlaces().catch(() => {})),
+    el('div', 'place-heading', `New ${kind === 'pi' ? 'pi session' : 'terminal'} in:`),
+  )
 
   const dirs = [...new Set([here, ...sessions.map(s => s.cwd)])]
-  const appendDir = dir => {
-    const row = document.createElement('button')
-    row.className = 'place dir'
-    const name = document.createElement('span')
-    name.className = 'place-name'
-    name.textContent = basename(dir)
-    const path = document.createElement('span')
-    path.className = 'place-path'
-    path.textContent = dir === here ? 'this folder' : ''
-    row.append(name, path)
-    row.addEventListener('click', () => startSession(dir, kind))
-    places.append(row)
-  }
+  const appendDir = dir =>
+    places.append(dirRow(basename(dir), dir === here ? 'this folder' : '', () => startSession(dir, kind)))
   appendDir(dirs[0])
-
-  const row = document.createElement('button')
-  row.className = 'place dir'
-  const name = document.createElement('span')
-  name.className = 'place-name'
-  name.textContent = 'Navigate to folder…'
-  row.append(name)
-  row.addEventListener('click', () => walkSession(here, kind))
-  places.append(row)
+  places.append(dirRow('Navigate to folder…', undefined, () => walkSession(here, kind)))
   for (const dir of dirs.slice(1)) appendDir(dir)
 }
 
@@ -1307,12 +1199,7 @@ function showDirs({ sessions, here, kind }) {
  */
 async function walkSession(cwd, kind) {
   places.textContent = ''
-
-  const back = document.createElement('button')
-  back.className = 'place dir'
-  back.textContent = '‹ Back'
-  back.addEventListener('click', () => refreshPlaces().catch(() => {}))
-  places.append(back)
+  places.append(backButton('‹ Back', () => refreshPlaces().catch(() => {})))
 
   const res = await fetch(`/subfolders?cwd=${encodeURIComponent(cwd)}`)
   if (!res.ok) {
@@ -1322,23 +1209,9 @@ async function walkSession(cwd, kind) {
   }
   const listing = await res.json()
 
-  const row = (title, text, onOpen) => {
-    const button = document.createElement('button')
-    button.className = 'place dir'
-    const name = document.createElement('span')
-    name.className = 'place-name'
-    name.textContent = title
-    const path = document.createElement('span')
-    path.className = 'place-path'
-    path.textContent = text
-    button.append(name, path)
-    button.addEventListener('click', onOpen)
-    places.append(button)
-  }
-
-  row(`Start ${kind === 'pi' ? 'pi' : 'terminal'} here`, listing.cwd, () => startSession(listing.cwd, kind))
-  if (listing.parent) row(`↰ ${basename(listing.parent)}`, listing.parent, () => walkSession(listing.parent, kind))
-  for (const dir of listing.dirs) row(basename(dir), '', () => walkSession(dir, kind))
+  places.append(dirRow(`Start ${kind === 'pi' ? 'pi' : 'terminal'} here`, listing.cwd, () => startSession(listing.cwd, kind)))
+  if (listing.parent) places.append(dirRow(`↰ ${basename(listing.parent)}`, listing.parent, () => walkSession(listing.parent, kind)))
+  for (const dir of listing.dirs) places.append(dirRow(basename(dir), '', () => walkSession(dir, kind)))
 }
 
 /** Ask the server to begin a fresh session of `kind` in `dir`, then join it. */
@@ -1362,14 +1235,7 @@ async function startSession(dir, kind) {
   refreshPlaces().catch(() => {})
 }
 
-/** Point the connection at another session's socket and reconnect to it. */
-function joinSession(sess) {
-  poolPickerRequest++
-  selectionVersion++
-  clearEndArm()
-  clearMenuNotice()
-  // Reaching a session is the end of the picker that asked for it.
-  menuView = 'normal'
+function dialPlace(sess) {
   pendingPlace = sess
   showLoading(sess)
   const url = sessionUrl(sess)
@@ -1378,6 +1244,17 @@ function joinSession(sess) {
     conn.url = url
     conn.connect({ cols: state.wanted.cols, rows: state.wanted.rows })
   }
+}
+
+/** Point the connection at another session's socket and reconnect to it. */
+function joinSession(sess) {
+  poolPickerRequest++
+  selectionVersion++
+  clearEndArm()
+  clearMenuNotice()
+  // Reaching a session is the end of the picker that asked for it.
+  menuView = 'normal'
+  dialPlace(sess)
   hideMenu()
 }
 
@@ -1531,7 +1408,6 @@ function diagnosticText() {
     `bar      ${l ? `${l.keyBarHeight} (pad ${l.keyBarPadBottom})  ` : ''}rect ${JSON.stringify(bar.getBoundingClientRect().toJSON().top)}..${Math.round(bar.getBoundingClientRect().bottom)}`,
     `app      ${Math.round(app.getBoundingClientRect().top)}..${Math.round(app.getBoundingClientRect().bottom)}  screen ${window.screen.width}x${window.screen.height}`,
     `grid     ${state.cols}x${state.rows} cell ${state.cell.width.toFixed(2)}x${state.cell.height} wtermRow ${term._rowHeight} scale ${state.scale}`,
-    `strip    ${footerText ?? 'off'}`,
     l && `term     ${Math.round(l.terminal.width)}x${Math.round(l.terminal.height)}  stable ${Math.round(l.stableHeight)}`,
     `scroll   top ${screen.scrollTop} of ${screen.scrollHeight} in ${screen.clientHeight}`,
     `sb       ${sb}   domRows ${screen.querySelectorAll('.term-row:not([hidden])').length}   held ${heldBytes}B`,
@@ -1633,7 +1509,7 @@ function buildMenu() {
       localStorage.setItem('afield-tabs', tabsEnabled ? 'on' : 'off')
       updateTabsToggle()
       if (tabsEnabled) refreshTabs()
-      else tabs.hidden = true
+      else { tabs.hidden = true; updateTabArrows() }
     },
     'zoom-in': () => setScale(state.scale * ZOOM_STEP),
     'zoom-out': () => setScale(state.scale / ZOOM_STEP),
@@ -1706,13 +1582,9 @@ async function main() {
   screen.style.setProperty('--term-row-height', `${state.cell.height}px`)
 
   document.documentElement.style.setProperty('--bar-h', `${KEY_BAR_H}px`)
-  strip.style.flexBasis = `${state.cell.height}px`
   buildKeys()
   buildMenu()
   if (tabsEnabled) refreshTabs()
-  document.addEventListener('visibilitychange', () => {
-    if (tabsEnabled && !document.hidden) refreshTabs()
-  })
   setInterval(() => {
     if (!tabsEnabled || document.hidden) return
     refreshTabs()
@@ -1763,10 +1635,7 @@ async function main() {
   // Unless the viewer already chose something while this was loading.
   if (selectionVersion === initialVersion) {
     if (place) {
-      pendingPlace = place
-      showLoading(place)
-      conn.url = sessionUrl(place)
-      conn.connect({ cols: state.wanted.cols, rows: state.wanted.rows })
+      dialPlace(place)
     } else {
       // Also when the viewer opened the menu while this was loading.
       menu.classList.add('first-visit')

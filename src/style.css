@@ -212,7 +212,7 @@ html, body {
 }
 
 /* `relative` so the pad can hang off the bar's top edge wherever the insets
-   and the strip leave it. */
+   leave it. */
 #bar {
   position: relative;
   height: var(--bar-h);
@@ -287,24 +287,6 @@ html, body {
 /* The ↑↓ toggle reads finer than the other ~22px glyphs at the same size. */
 #keys button[name="arrow pad"] { font-size: 15px; }
 #keys button.sticky { background: var(--accent); color: var(--on-accent); }
-
-/* The status strip: one grid row tall, under the keys. In standalone the
-   home-indicator band absorbs it, so the terminal keeps every row; where there
-   is no band (keyboard up, Safari) the bar grows by exactly the strip and the
-   terminal box gives up the row. Its height is set from the measured cell in
-   JS. The strip never touches the grid, so it never reflows pi. */
-#strip {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--chrome);
-  border-top: 1px solid var(--edge);
-  color: var(--muted);
-  font: 11px/1.35 var(--font);
-  white-space: nowrap;
-  overflow: hidden;
-}
 
 /* Only ever visible when the socket is not up. A frozen terminal otherwise
    looks exactly like a busy one. Kept clear of the notch in landscape. */

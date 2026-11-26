@@ -1,0 +1,1 @@
+- When updating to support a newer pi version, check pi's built-in footer for changes and carry them into `pi-extensions/elastic-footer.ts`, which is based on it.

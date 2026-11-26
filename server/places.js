@@ -67,6 +67,20 @@ export const shorten = path => {
  */
 export const placeNames = cwd => ({ name: basename(cwd), path: shorten(cwd) })
 
+const readSlice = async (file, offset, length) => {
+  const handle = await open(file, 'r')
+  try {
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(length), 0, length, offset)
+    return buffer.subarray(0, bytesRead).toString()
+  } finally {
+    await handle.close()
+  }
+}
+
+const tryParse = line => {
+  try { return JSON.parse(line) } catch { return null }
+}
+
 /**
  * A session file's header, or null if it does not look like one.
  *
@@ -77,20 +91,8 @@ export const placeNames = cwd => ({ name: basename(cwd), path: shorten(cwd) })
  * no session here.
  */
 const readHeader = async file => {
-  const handle = await open(file, 'r')
-  let line
-  try {
-    const { buffer, bytesRead } = await handle.read(Buffer.alloc(HEADER_BYTES), 0, HEADER_BYTES, 0)
-    ;[line] = buffer.subarray(0, bytesRead).toString().split('\n')
-  } finally {
-    await handle.close()
-  }
-  let header
-  try {
-    header = JSON.parse(line)
-  } catch {
-    return null
-  }
+  const [line] = (await readSlice(file, 0, HEADER_BYTES)).split('\n')
+  const header = tryParse(line)
   if (header?.type === 'session' && typeof header.cwd === 'string' && typeof header.id === 'string') {
     return header
   }
@@ -147,30 +149,19 @@ const readLabel = async (file, size) => {
   // The tail can only hold a later name than anything the forward pass saw if
   // it stopped short of EOF, and the read must then start past it.
   if (stop && size > TAIL_BYTES) {
-    const handle = await open(file, 'r')
-    try {
-      const { buffer, bytesRead } = await handle.read(
-        Buffer.alloc(TAIL_BYTES), 0, TAIL_BYTES, size - TAIL_BYTES)
-      for (const line of buffer.subarray(0, bytesRead).toString().split('\n')) {
-        const entry = tryParse(line)
-        // In the tail, later still wins — and an empty name is as much a
-        // "later" as a real one: a late clear has to unset, too, or an old
-        // title would outlive its own removal.
-        if (entry?.type === 'session_info') {
-          named = entry.name?.trim() || undefined
-        }
+    for (const line of (await readSlice(file, size - TAIL_BYTES, TAIL_BYTES)).split('\n')) {
+      const entry = tryParse(line)
+      // In the tail, later still wins — and an empty name is as much a
+      // "later" as a real one: a late clear has to unset, too, or an old
+      // title would outlive its own removal.
+      if (entry?.type === 'session_info') {
+        named = entry.name?.trim() || undefined
       }
-    } finally {
-      await handle.close()
     }
   }
   // A name that was cleared falls back to the first ask, like a name that was
   // never set: `named` is undefined both ways.
   return clip(named ?? textOf(firstUser))
-}
-
-const tryParse = line => {
-  try { return JSON.parse(line) } catch { return null }
 }
 
 /** The text of a user message, however pi chose to lay it out. */
@@ -230,12 +221,11 @@ export const subfolders = async dir => {
  * candidate across the whole store be ranked before anything pays to parse
  * one. Ranking first and reading second is the whole point of the split.
  */
+const statEntry = async file => ({ file, at: (await stat(file)).mtimeMs })
+
 const listFolder = async dir => {
   const files = (await readdir(dir)).filter(name => name.endsWith('.jsonl'))
-  return Promise.all(files.map(async name => {
-    const file = join(dir, name)
-    return { file, at: (await stat(file)).mtimeMs }
-  }))
+  return Promise.all(files.map(name => statEntry(join(dir, name))))
 }
 
 /** A ranked candidate is a row of the list or it is not: the header says whose
@@ -294,9 +284,9 @@ const ranked = async sessionDir => {
   // directly — they are files, not a folder to list;
   const folders = entries.filter(entry => entry.isDirectory())
   const flat = entries.filter(entry => entry.isFile() && entry.name.endsWith('.jsonl'))
-    .map(entry => ({ file: join(sessionDir, entry.name), at: 0 }))
+    .map(entry => statEntry(join(sessionDir, entry.name)))
   const found = await Promise.all([
-    ...flat.map(async candidate => ({ ...candidate, at: (await stat(candidate.file)).mtimeMs })),
+    ...flat,
     ...folders.map(entry => listFolder(join(sessionDir, entry.name))),
   ])
   return found.flat().sort((a, b) => b.at - a.at)
@@ -329,13 +319,16 @@ const liveRow = async ({ file, ...running }) => {
  * happened to sit among them. Headers are read down the ranking only until the
  * window and one row past it are found; nothing counts the rest.
  */
+const placeKey = ({ id, cwd }) => `${id}\0${cwd}`
+
 export async function readPlaces({ sessionDir = PI_SESSIONS, offset = 0, limit = Infinity, live = [] } = {}) {
   const rows = (await Promise.all(live.map(liveRow))).sort((a, b) => b.at - a.at)
+  const liveKeys = new Set(live.map(placeKey))
   const end = offset + limit
   for (const candidate of await ranked(sessionDir)) {
     if (rows.length > end) break
     const row = await isRow(candidate)
-    if (row && !live.some(running => running.id === row.id && running.cwd === row.cwd)) rows.push(row)
+    if (row && !liveKeys.has(placeKey(row))) rows.push(row)
   }
   const sessions = []
   for (const row of rows.slice(offset, end)) {

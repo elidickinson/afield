@@ -31,7 +31,7 @@ export const test = base.extend({
       '-ne', '--offline', '--no-session', '--no-builtin-tools', '--no-skills',
       '--no-prompt-templates', '--no-themes', '--no-context-files', '--no-approve',
       '--tui-mode', 'regular', '-e', resolve('tests/real-pi/fixture-extension.ts'),
-      '-e', resolve('pi-extensions/afield-footer.ts'),
+      '-e', resolve('pi-extensions/elastic-footer.ts'),
     ], {
       stdio: ['ignore', 'pipe', 'inherit'],
       env: {

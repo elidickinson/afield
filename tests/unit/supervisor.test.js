@@ -264,7 +264,7 @@ test('a turn that ends while watched stays read after leaving', async () => {
   }
 })
 
-test('subagents keep a session working after its run ends, and it is unread once they stop', async () => {
+test('blocking on a dialog while unwatched is unread', async () => {
   const store = await storeFor([{ name: 'work', id: 'a' }])
   const { supervisor, base, page } = await start({ sessionDir: store.sessionDir })
   const viewer = join(base, 'a')
@@ -272,31 +272,7 @@ test('subagents keep a session working after its run ends, and it is unread once
   try {
     await viewer.opened
     await until(() => viewer.output.length > 0, 'the session to be running')
-    viewer.send('/turn 200\r/subagents 3000\r')
-    await until(async () => (await list()).working, 'the turn to start')
-    viewer.close()
-    await viewer.closed
-    // Past the end of the run and the hold behind it: the subagents are what keep it working.
-    await settle(2_000)
-    assert.equal((await list()).working, true)
-
-    await until(async () => !(await list()).working, 'the subagents to finish')
-    assert.equal((await list()).unread, true)
-  } finally {
-    await supervisor.close()
-    await rm(store.root, { recursive: true, force: true })
-  }
-})
-
-test('blocking on a dialog while unwatched is unread, even with subagents running', async () => {
-  const store = await storeFor([{ name: 'work', id: 'a' }])
-  const { supervisor, base, page } = await start({ sessionDir: store.sessionDir })
-  const viewer = join(base, 'a')
-  const list = async () => (await fetch(`${page}/places?running=1`).then(r => r.json())).sessions[0]
-  try {
-    await viewer.opened
-    await until(() => viewer.output.length > 0, 'the session to be running')
-    viewer.send('/subagents 10000\r/block 2000\r')
+    viewer.send('/block 2000\r')
     await until(async () => (await list()).working, 'the run to start')
     viewer.close()
     await viewer.closed
@@ -853,7 +829,7 @@ test('a socket from another origin never reaches a session', async () => {
   }
 })
 
-test('a key puts sign-in in front of both the page and the socket', async () => {
+test('a key puts sign-in in front of the page, API, and socket', async () => {
   const store = await storeFor([])
   const { supervisor, base, page } = await start({ sessionDir: store.sessionDir, key: 'k3y' })
   const signIn = key => fetch(`${page}/login?key=${key}`, { redirect: 'manual' })
@@ -862,6 +838,13 @@ test('a key puts sign-in in front of both the page and the socket', async () => 
       'the terminal was served to someone who has not signed in')
     assert.equal(await handshake(base), 'refused')
     assert.equal((await signIn('wrong')).status, 401)
+    const api = [
+      ['/places'],
+      ['/terminal?process=nobody', { method: 'DELETE' }],
+      ['/start', { method: 'POST' }],
+      [`/subfolders?cwd=${encodeURIComponent(store.root)}`],
+    ]
+    for (const [path, init] of api) assert.equal((await fetch(`${page}${path}`, init)).status, 401, path)
 
     const granted = await signIn('k3y')
     assert.equal(granted.status, 303)

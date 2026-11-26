@@ -1,113 +1,46 @@
 # Design
 
-Architecture and rationale for the current implementation. For setup and user-facing
-behavior, see the [README](../README.md).
+Architecture and rationale for the current implementation. For setup and user-facing behavior, see the [README](../README.md).
 
 ## Server and sessions
 
 One supervisor routes clients to isolated per-terminal workers:
 
 ```mermaid
-flowchart LR
-  V["Browser / attach"] <-->|"HTTP / WebSocket"| S["Supervisor<br/>auth, routing, client build"]
-  S <-->|"private Unix socket"| W["Worker<br/>server/index.js"]
-  W <-->|"node-pty"| P["pi or a shell"]
-  W -->|"PTY output"| M["Headless mirror<br/>screen + scrollback"]
-  M -->|"snapshot on join"| W
+flowchart TD
+  C["Browser or afield attach"]
+  S["Supervisor<br/>server/supervisor.js"]
+  W["Terminal worker<br/>server/index.js"]
+  P["pi or shell"]
+  M["Headless mirror<br/>server/mirror.js"]
+
+  C <-->|"HTTP / WebSocket"| S
+  S <-->|"Private Unix socket"| W
+  W <-->|"node-pty"| P
+  W -->|"PTY output"| M
+  M -->|"Snapshot on join"| W
 ```
 
-`server/supervisor.js` handles the HTTP interface and starts workers through
-`server/registry.js`. Each worker owns one PTY and serves any number of viewers. It
-stays alive when viewers disconnect. The pool is capped at ten by default (`--cap`);
-restarting the supervisor ends its workers. A viewer that was showing a pi conversation
-reopens it on the next supervisor, because its reconnect names the conversation along
-with the process, and the next supervisor knows the process came from an earlier run.
-
-A live terminal has a stable process ID, separate from the identity of the pi
-conversation it currently displays. Viewers join a process with `/ws?process=<id>`;
-opening a saved conversation uses its pi ID and working directory. Pi's `/new` and
-`/resume` can change the conversation without changing the process or its viewers.
-`server/places.js` combines pi's saved history with running terminals, and
-`pi-extensions/afield-session.ts` reports the conversation currently open in each pi.
-
-Each child forwards PTY bytes to its viewers and to `server/mirror.js`, an
-`@xterm/headless` terminal. The mirror supplies joining and reconnecting viewers with
-the current screen and scrollback instead of making pi redraw its transcript. The
-snapshot carries up to 10,000 lines of scrollback (`--scrollback`), and the page tells the browser terminal core to keep the same number.
-
-`server/client.js` builds the HTML on request with esbuild, inlining the client,
-styles, and VT WASM in one document. Its hash is used for freshness checks and the
-ETag. Client edits need a page reload; server edits need a restart, which stops the
-sessions.
+- **Workers:** Each worker owns one PTY and serves any number of viewers. Workers survive viewer disconnects, but not supervisor restarts. The default limit is 10 (`--cap`).
+- **Identity:** Process IDs identify live terminals; pi IDs and working directories identify saved conversations. Reconnects name the process and conversation so a new supervisor can reopen the conversation. `/new` and `/resume` switch conversations without replacing the process or its viewers.
+- **Snapshots:** The mirror tracks the screen and up to 10,000 lines of scrollback (`--scrollback`) so joining or reconnecting does not require a pi redraw. The browser uses the same limit.
+- **Client delivery:** `server/client.js` builds a single HTML document on request, inlining the client, styles, and VT WASM.
 
 ## Browser terminal and input
 
-`src/app.js` renders through `@wterm/dom` from the vendored `vendor/wterm` package,
-using the pinned `@wterm/core` WASM terminal engine. The DOM terminal provides native
-scrolling, selection, and find. PTY bytes go directly to the renderer, which owns the
-screen and scrollback. The app avoids the alternate screen to keep that history
-available to browser scrolling; applications that require it, including vim and
-Claude Code, are unsupported. The renderer keeps as many lines as the server's `--scrollback`; reconnecting cannot
-restore older history.
-
-Pi's own input box stays visible because its autocomplete depends on it. The cost is
-about five or six terminal rows. The vendored renderer's input path mirrors the
-hidden keyboard field and sends edits as text changes, which handles iOS dictation,
-QuickPath, and held Backspace. Its follow-output behavior checks the scroller's
-current position when drawing, avoiding a jump to the bottom during a swipe.
-
-`src/viewport.js` uses `visualViewport` for the visible app area, but keeps the PTY
-grid stable while the keyboard opens. The keyboard occludes the grid rather than
-forcing pi to reflow mid-input. Orientation changes and explicit grid presets can
-resize it. Render zoom only scales the display. Safe-area insets are handled
-asymmetrically to preserve rows and keep the key bar clear of the home indicator.
-
-One PTY has one grid for all viewers. The server chooses the narrowest requested
-size, so a desktop may show a phone-width terminal. It coalesces resizes and reports
-the selected size to viewers. `attach` uses the same protocol and cannot resize the
-PTY independently.
+- **Renderer:** `src/app.js` uses the vendored `@wterm/dom` and pinned `@wterm/core` WASM engine for native scrolling, selection, and find. It avoids the alternate screen to preserve browser history, so apps that require it, including vim and Claude Code, are unsupported.
+- **Input:** Pi's input box stays visible for autocomplete, at the cost of five or six rows. The renderer sends hidden keyboard field edits as text changes, supporting iOS dictation, QuickPath, and held Backspace. Follow-output avoids jumping to the bottom during a swipe.
+- **Viewport:** `src/viewport.js` keeps the PTY grid fixed while the keyboard opens, letting the keyboard cover the grid instead of forcing pi to reflow. Orientation changes and grid presets can resize it; zoom scales only the display.
+- **Shared size:** The server chooses the narrowest requested grid for all viewers and coalesces resizes. `attach` cannot resize the PTY independently.
+- **Terminal queries:** The renderer forwards only cursor-position replies and drops other responses. This keeps pi in legacy key mode and makes query responses independent of viewer attachment.
 
 ## Status and reconnects
 
-The optional `afield-footer.ts` extension sends model and thinking-level updates to the
-server, which replays the latest report to new viewers for the status strip. Pi 1.1.0
-and later can report program status through OSC 7501. The server uses that status,
-plus the extension's background-subagent count, for the working marker. A blocked
-pi is treated as stopped. The unread marker applies when a session stopped after its
-last viewer left.
-
-The server retains the screen while no viewers are connected. A dropped connection
-leaves the last screen visible, queues input until reconnect, and does not queue
-resizes. Snapshots include the bounded scrollback. `attach` is another viewer, with
-terminal modes restored on exit and Ctrl-] to detach.
+- **Footer:** The optional `elastic-footer.ts` adapts pi's built-in footer to narrow terminals. It runs entirely inside pi and uses no afield protocol.
+- **Status:** Pi 1.1.0 and later reports program state through OSC 7501. A blocked pi counts as stopped. Unread means the session stopped after its last viewer left.
+- **Reconnects:** The server retains the screen without viewers. The client keeps the last screen visible and queues input, but not resizes, until reconnect.
 
 ## Access
 
-Every connection signs in with a per-user key unless the server is started with
-`--no-sign-in`. It is a cookie because Safari does not send an Authorization header
-on a WebSocket handshake, and the page cannot add one. The cookie is derived from the
-key alone, so a sign-in survives a server restart, and changing or deleting the key
-file revokes every one.
-
-The supervisor checks browser `Origin` on the WebSocket handshake to prevent another
-site from opening a connection to a local terminal. When the server is behind a
-proxy, its hostname must be declared with `--hostname` or `$AFIELD_HOSTNAME`; names are
-not inferred. Requests without an Origin are allowed for non-browser clients such
-as `attach`. The per-terminal Unix sockets are only used by the supervisor's child
-processes.
-
-## Constraints and development
-
-Scrollback is capped at `--scrollback` lines (10,000 by default) in both the server mirror and the browser terminal core. The renderer passes only the core's cursor-position replies to the
-PTY and drops its answers to other queries (kitty keyboard, device attributes,
-theme colors). Pi therefore stays in legacy key mode, which is what the key bar
-encodes, and sees the same terminal whether or not a viewer was attached when it
-asked.
-
-Useful checks:
-
-- `npm test` runs the unit tests, including snapshot round-trips.
-- `npm run typecheck` checks the vendored TypeScript renderer.
-- `npm run test:e2e` runs the WebKit device tests.
-- `npm run test:integrity` checks that viewers are not sent gaps.
-- `npm run test:smoke` and `npm run test:real-pi` exercise the real server and pi.
+- **Sign-in:** A cookie derived from the per-user key supports WebSockets, where the page cannot set an Authorization header and Safari does not send one. Sign-ins survive restarts; changing or deleting the key revokes them. `--no-sign-in` disables authentication.
+- **Origin checks:** Checking browser WebSocket origins prevents other sites from opening a local terminal. A public proxy hostname must be set with `--hostname` or `$AFIELD_HOSTNAME`. Requests without an Origin are allowed for non-browser clients such as `attach`.

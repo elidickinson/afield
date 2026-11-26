@@ -96,7 +96,7 @@ export class Registry {
    *  apart from every other, so nothing downstream needs telling the kinds apart. */
   async start(sessionId, cwd, { kind = 'pi' } = {}) {
     if (!this.kinds.includes(kind)) throw new Error(`no ${kind} sessions here`)
-    if (this.running().length >= this.#cap) return null
+    if (this.#children.size >= this.#cap) return null
     const n = ++this.#count
     const processId = `${this.#boot}-${n}`
     // Short, unique names within this supervisor's private directory. Neither
@@ -173,6 +173,6 @@ export class Registry {
   }
 
   async endAll() {
-    await Promise.all(this.running().map(child => this.end(child.processId, 'server stopped')))
+    await Promise.all([...this.#children.values()].map(child => this.end(child.processId, 'server stopped')))
   }
 }

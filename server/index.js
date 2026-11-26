@@ -9,19 +9,16 @@
 // (over a Unix socket, see `socketPath` below) and keeps it running in the
 // background, so this file only ever has to think about "one PTY, N viewers,
 // one screen".
-import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 import { WebSocketServer } from 'ws'
-import { openFooter } from './footer.js'
 import { watchIdentity } from './identity.js'
 import { placeNames } from './places.js'
 import { Session } from './session.js'
 import { Viewer } from './viewer.js'
 import { Mirror } from './mirror.js'
-import { INPUT, RESIZE, PROCESS, DEFAULT_SCROLLBACK, decodeHandshake, decodeSize, decodeFooter } from './protocol.js'
+import { INPUT, RESIZE, PROCESS, DEFAULT_SCROLLBACK, decodeHandshake, decodeSize } from './protocol.js'
 
 // Cloudflare drops idle sockets and the phone sleeps, so the socket has to be
 // spoken to even when pi is silent. ttyd did this and it is why `up` survived a
@@ -38,16 +35,9 @@ const MAX_FRAME = 1024 * 1024
 const ACTIVITY_MS = 1_000
 // How long the program has to have stopped working before the supervisor is
 // told. pi-subagents takes 300ms and more to start the turn that follows a
-// finished subagent, pi says done and working a few ms apart around a settled
-// run, and its status and the extension's subagent poll arrive by different
-// paths: none of those is the session stopping.
+// finished subagent, and pi says done and working a few ms apart around a
+// settled run: neither is the session stopping.
 const STOP_HOLD_MS = 1_500
-// Where the status strip's socket goes, for a server that was not told. A Unix
-// socket path is capped at 104 bytes on macOS and the temp directory is nearly
-// half of that, so the name is a short one -- and a random one, since a name a
-// local user can guess is a name one can squat on, and these reports would then
-// go to the squatter.
-const footerSocketPath = () => join(tmpdir(), `afield-${randomUUID().slice(0, 8)}-footer.sock`)
 
 /**
  * `scrollback` is how much history a reconnecting viewer gets back. pi does not
@@ -60,7 +50,7 @@ const footerSocketPath = () => join(tmpdir(), `afield-${randomUUID().slice(0, 8)
  * that many lines and silently drops the rest.
  */
 
-export function createTerminalServer({ socketPath, command, args = [], cwd = process.cwd(), scrollback = DEFAULT_SCROLLBACK, footerSocket = footerSocketPath(), onExit }) {
+export function createTerminalServer({ socketPath, command, args = [], cwd = process.cwd(), scrollback = DEFAULT_SCROLLBACK, onExit }) {
   // A program named by path means that program, not whatever happens to sit at
   // the same relative path in the session's own folder. A bare name is a PATH
   // lookup and is already independent of the cwd. Resolved against this
@@ -75,17 +65,14 @@ export function createTerminalServer({ socketPath, command, args = [], cwd = pro
   const tell = msg => { if (process.connected) process.send(msg) }
 
   // Whether the program is working, for the tab markers: pi's own status (OSC
-  // 7501, read by the mirror) says working, or background subagents are
-  // running and pi is not waiting on the user. A program that reports neither
+  // 7501, read by the mirror) says so. A program that does not report it
   // never works. Starting is told at once; stopping only once it has held, and
   // with the time it began, so a viewer who saw it stop and left during the
   // hold has still seen it. A dialog opening on an idle pi is a stop of its
   // own: either way the program is waiting on the user.
   let programState = null
-  let subagents = false
   const current = () =>
-    programState === 'working' || (subagents && programState !== 'blocked') ? 'working'
-      : programState === 'blocked' ? 'blocked' : 'resting'
+    programState === 'working' || programState === 'blocked' ? programState : 'resting'
   // What the supervisor was last told this program is doing.
   let told = 'resting'
   let stopTimer = null
@@ -110,21 +97,6 @@ export function createTerminalServer({ socketPath, command, args = [], cwd = pro
     }
   }
 
-  // The status strip's channel, up before the program is: the extension reports
-  // the model and thinking level of whatever this PTY runs, and the last report
-  // is what a viewer joining mid-session is given after its screen. Whether
-  // subagents are running is the tab markers' business, not the strip's.
-  let lastFooter = null
-  const stopFooter = openFooter(footerSocket, text => {
-    const decoded = decodeFooter(text)
-    if (!decoded) return
-    const { subagents: running, ...state } = decoded
-    subagents = running
-    settleWorking()
-    if (JSON.stringify(state) === JSON.stringify(lastFooter)) return
-    lastFooter = state
-    for (const viewer of viewers) viewer.footer(state)
-  })
   // Set for a background child: the supervisor seeds it before forking and the
   // afield-session extension rewrites it as pi switches conversations. The
   // program may not be pi at all, so this is the only thing that knows what
@@ -158,7 +130,7 @@ export function createTerminalServer({ socketPath, command, args = [], cwd = pro
     // PI_PROGRAM_STATUS: pi otherwise reports its status only to a terminal
     // that answers its query, and nothing reliably answers for this PTY --
     // there may be no viewer at all when pi starts.
-    const env = { ...process.env, AFIELD_FOOTER: footerSocket, PI_PROGRAM_STATUS: '1' }
+    const env = { ...process.env, PI_PROGRAM_STATUS: '1' }
     const session = new Session({ command: program, args, cwd, env })
     const onStatus = state => { programState = state; settleWorking() }
     const unit = { session, mirror: new Mirror({ ...session.size, scrollback, onStatus }) }
@@ -278,11 +250,7 @@ export function createTerminalServer({ socketPath, command, args = [], cwd = pro
     if (identityPath) viewer.send(PROCESS, processFrame(JSON.parse(readFileSync(identityPath, 'utf8'))))
     active.session.add(viewer)
     viewer.title(title)
-    // The latest strip state after the screen: a viewer that connects mid-session
-    // gets the current stats, not the stale screen's.
-    return sendScreen(viewer).then(() => {
-      if (viewer.open && lastFooter !== null) viewer.footer(lastFooter)
-    })
+    return sendScreen(viewer)
   }
 
   let fitTimer = null
@@ -375,7 +343,6 @@ export function createTerminalServer({ socketPath, command, args = [], cwd = pro
       clearInterval(ping)
       clearTimeout(fitTimer)
       clearTimeout(stopTimer)
-      stopFooter()
       active?.stopIdentity?.()
       active?.session.kill()
       // Terminated, not closed: a close frame waits for one back, and a phone

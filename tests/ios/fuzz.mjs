@@ -104,7 +104,6 @@ const sample = () => {
     app: rect('app'),
     bar: rect('bar'),
     barPad: parseFloat(document.getElementById('bar').style.paddingBottom),
-    strip: document.getElementById('strip').hidden ? 0 : state.cell.height,
     // The keyboard key: its corner, and its middle.
     key: { left: round(key.left), top: round(key.top), x: round(key.left + key.width / 2), y: round(key.top + key.height / 2) },
     keysBottom: round(key.bottom),
@@ -283,7 +282,7 @@ async function check() {
   // a row (32px in a Safari tab on an iPhone 17 Pro). That much the app accepts:
   // the bar overflows the app and no row shows until the keyboard goes.
   // Judged by the bar's intended height, so a bar grown too tall is still caught.
-  const cramped = keyboardUp && orientation === 'LANDSCAPE' && s.visual.height < KEY_BAR_H + s.strip + s.cell
+  const cramped = keyboardUp && orientation === 'LANDSCAPE' && s.visual.height < KEY_BAR_H + s.cell
   if (!cramped) {
     expect(near(s.bar.bottom, s.app.bottom), `the key bar ends at ${s.bar.bottom}, the app at ${s.app.bottom}`)
     expect(s.boxHeight >= s.cell, 'no terminal row is visible')

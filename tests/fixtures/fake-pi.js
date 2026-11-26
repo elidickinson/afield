@@ -4,7 +4,6 @@
 // pi draws its input box inline after the transcript (never pinned to the last
 // row of the grid) and redraws promptly on SIGWINCH. Do not add fidelity the
 // specs do not consume — a closer lookalike only adds false confidence.
-import { connect } from 'node:net'
 
 const home = process.env.HOME
 const where = home && process.cwd().startsWith(home)
@@ -56,11 +55,6 @@ const submit = () => {
     // An agent run of the given milliseconds, as pi reports one: working, then done.
     status('working')
     setTimeout(() => status('done'), parseInt(line.slice(5), 10) || 500)
-  } else if (line.startsWith('/subagents')) {
-    // Background subagents running for the given milliseconds, as the
-    // afield-footer extension reports them.
-    report(true)
-    setTimeout(() => report(false), parseInt(line.slice(10), 10) || 500)
   } else if (line.startsWith('/block')) {
     // A run that stops on a dialog: working, blocked from the given
     // milliseconds on, and working again as long after that.
@@ -97,17 +91,6 @@ function status(state) {
   if (process.env.PI_PROGRAM_STATUS === '1') out(`\x1b]7501;state=${state}:app=pi\x1b\\`)
 }
 status('idle')
-
-// The report the afield-footer pi extension sends the real program's server, so
-// the suites can see the strip and tab markers without pi. One connection
-// carrying one object and closing behind it, as the extension does.
-function report(subagents) {
-  if (!process.env.AFIELD_FOOTER) return
-  const sock = connect(process.env.AFIELD_FOOTER)
-  sock.on('error', () => {})
-  sock.end(`${JSON.stringify({ provider: 'fake', id: 'pi', thinking: 'max', subagents })}\n`)
-}
-report(false)
 
 let esc = 0   // 0 none, 1 after ESC, 2 inside a CSI/SS3 sequence
 process.stdin.setRawMode(true)

@@ -45,6 +45,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_start", (_event, ctx) => {
+    ctx.ui.setStatus("afield", ctx.ui.theme.fg("accent", "afield"));
     const file = ctx.sessionManager.getSessionFile();
     const state = {
       id: ctx.sessionManager.getSessionId(),

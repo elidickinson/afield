@@ -98,6 +98,10 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, session
   // not be cached any harder than `/` either — the home screen launches a fixed
   // URL, so pinning that one would strand the phone on an old build for good.
   const loginHeaders = { 'content-type': 'text/html', 'cache-control': 'no-store' }
+  const sendJson = (res, data, status = 200) =>
+    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(data))
+  const sendText = (res, status, text) =>
+    res.writeHead(status, { 'content-type': 'text/plain' }).end(text)
   const originAllowedReq = req => originAllowed({
     origin: req.headers.origin,
     host: req.headers.host,
@@ -121,31 +125,51 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, session
     // One gate ahead of dispatch, so no route can forget it: to a rebound
     // page every request here is same-origin (see origin.js).
     if (!originAllowedReq(req)) return void res.writeHead(403).end()
-    const path = req.url?.split('?')[0]
+    const url = new URL(req.url, 'http://internal')
+    const path = url.pathname
 
     // The QR code opens a link, so it has to be GET. The form posts, which keeps
     // a typed key out of the address, browser history and proxy logs.
     if (path === '/login' && (req.method === 'GET' || req.method === 'POST') && auth.required) {
       const attempt = req.method === 'POST'
         ? new URLSearchParams(await readBody(req, 4096).catch(() => '')).get('key')
-        : new URL(req.url, 'http://internal').searchParams.get('key')
+        : url.searchParams.get('key')
       if (!attempt || !auth.accepts(attempt)) return void res.writeHead(401, loginHeaders).end(loginPage(true))
       const secure = req.headers['x-forwarded-proto'] === 'https'
       return void res.writeHead(303, { location: '/', 'set-cookie': auth.cookie({ secure }) }).end()
     }
 
+    // The Home-screen icon, the one thing here that is not the page itself.
+    // iOS asks for it without the session cookie when the page is added to the
+    // Home screen, so it answers without auth -- a 401 there means no icon.
+    // Read per request like the page, so editing it needs no restart.
+    if (path === '/apple-touch-icon.png' && req.method === 'GET') {
+      const png = await readFile(new URL('../src/apple-touch-icon.png', import.meta.url))
+      return void res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-cache' }).end(png)
+    }
+
+    if (path === '/') {
+      if (!auth.admits(req)) return void res.writeHead(200, loginHeaders).end(loginPage())
+      const client = await buildClient({ theme, scrollback })
+      const headers = { etag: client.etag, 'cache-control': 'no-cache' }
+      if (req.headers['if-none-match'] === client.etag) return void res.writeHead(304, headers).end()
+      return void res.writeHead(200, { ...headers, 'content-type': 'text/html' }).end(client.page)
+    }
+
+    // Every API route below requires sign-in, gated once so none can forget it.
+    if (!auth.admits(req)) return void res.writeHead(401).end()
+
     if (path === '/places' && req.method === 'GET') {
-      if (!auth.admits(req)) return void res.writeHead(401).end()
       // A caller that names no window gets every session there is, so
       // `afield end` and `attach` can never be reading a list that quietly
       // omits a running one. The phone menu asks for a window at a time.
-      const query = new URL(req.url, 'http://internal').searchParams
+      const query = url.searchParams
       const limit = query.has('limit') ? Number(query.get('limit')) : Number.MAX_SAFE_INTEGER
       const offset = query.has('offset') ? Number(query.get('offset')) : 0
       // Window params mean nothing to an exact-id request, so they are not
       // validated there: naming an id is not a malformed window.
       if (!query.has('id') && (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(offset) || offset < 0)) {
-        return void res.writeHead(422, { 'content-type': 'text/plain' }).end('offset and limit must be whole numbers, limit at least 1')
+        return void sendText(res, 422, 'offset and limit must be whole numbers, limit at least 1')
       }
       // An exact id is answered even when the session is a fork, which the
       // windowed list never shows: a caller that already knows the id needs
@@ -157,8 +181,7 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, session
       if (query.get('running') === '1') {
         const rows = (await runningRows(true)).map(s => ({ ...s, running: true, viewers: watching(s.processId) }))
         const sessions = rows.sort(pickOrder)
-        const body = JSON.stringify({ current: sessions[0]?.processId ?? null, sessions, more: false, offset: 0, here: defaultDir })
-        return void res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(body)
+        return void sendJson(res, { sessions, more: false, offset: 0, here: defaultDir })
       }
       // What the running terminals have open, as rows of the same list.
       const live = await runningRows()
@@ -176,8 +199,7 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, session
         running: Boolean(place.processId),
         viewers: place.processId ? watching(place.processId) : 0,
       }))
-      const body = JSON.stringify({
-        current: sessions.find(s => s.running)?.processId ?? null,
+      return void sendJson(res, {
         sessions,
         more,
         // Where the next window starts, passed back rather than counted by
@@ -186,7 +208,6 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, session
         here: defaultDir,
         kinds: registry.kinds,
       })
-      return void res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(body)
     }
 
     // End a running session for good: the child gets SIGTERM, then SIGKILL
@@ -194,64 +215,46 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, session
     // asked for it. Deleted-for-real is pi's own business; this stops the
     // process, which is what afield owns.
     if (path === '/terminal' && req.method === 'DELETE') {
-      if (!auth.admits(req)) return void res.writeHead(401).end()
-      const id = new URL(req.url, 'http://internal').searchParams.get('process')
+      const id = url.searchParams.get('process')
       const child = id && registry.child(id)
-      if (!child) return void res.writeHead(404, { 'content-type': 'text/plain' }).end(id ? 'that terminal is not running' : 'which terminal')
+      if (!child) return void sendText(res, 404, id ? 'that terminal is not running' : 'which terminal')
       console.error(`server: ending terminal ${id} on request`)
       await registry.end(id)
-      return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ended: id }))
+      return void sendJson(res, { ended: id })
     }
 
     // Start a session that has no transcript yet: mint an id, spawn pi (or a
     // shell, when asked) in the named directory, and let the client join it
     // like any other.
     if (path === '/start' && req.method === 'POST') {
-      if (!auth.admits(req)) return void res.writeHead(401).end()
       // /start's whole payload is a directory and a kind.
       const body = await readBody(req, 512).then(JSON.parse).catch(() => null)
       // Any directory that exists can hold a session: joining one already
       // gives a full bash prompt, so restricting the start list would be
       // ceremony. canonical() is null for a path that does not resolve.
       const wanted = typeof body?.cwd === 'string' ? await canonical(body.cwd.trim()) : null
-      if (!wanted) return void res.writeHead(422, { 'content-type': 'text/plain' }).end('no such directory to start a session in')
+      if (!wanted) return void sendText(res, 422, 'no such directory to start a session in')
       const kind = body.kind ?? 'pi'
       if (!registry.kinds.includes(kind)) {
-        return void res.writeHead(422, { 'content-type': 'text/plain' }).end(`this server does not start ${JSON.stringify(kind)} sessions`)
+        return void sendText(res, 422, `this server does not start ${JSON.stringify(kind)} sessions`)
       }
       const id = randomUUID()
       // Past the cap nothing is ended behind the caller's back: the refusal is
       // the pick list, and the caller ends the one it chooses.
       const child = await registry.start(id, wanted, { kind })
-      if (!child) return void res.writeHead(409, { 'content-type': 'text/plain' }).end(poolFull(registry.cap))
-      return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ id, cwd: wanted, processId: child.processId }))
+      if (!child) return void sendText(res, 409, poolFull(registry.cap))
+      return void sendJson(res, { id, cwd: wanted, processId: child.processId })
     }
 
     // Browsing folders requires the same authentication as listing sessions.
     if (path === '/subfolders' && req.method === 'GET') {
-      if (!auth.admits(req)) return void res.writeHead(401).end()
-      const want = new URL(req.url, 'http://internal').searchParams.get('cwd') ?? defaultDir
+      const want = url.searchParams.get('cwd') ?? defaultDir
       const found = await subfolders(want)
-      if (!found) return void res.writeHead(404, { 'content-type': 'text/plain' }).end('no such directory')
-      return void res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(found))
+      if (!found) return void sendText(res, 404, 'no such directory')
+      return void sendJson(res, found)
     }
 
-    // The Home-screen icon, the one thing here that is not the page itself.
-    // iOS asks for it without the session cookie when the page is added to the
-    // Home screen, so it answers without auth -- a 401 there means no icon.
-    // Read per request like the page, so editing it needs no restart.
-    if (path === '/apple-touch-icon.png' && req.method === 'GET') {
-      const png = await readFile(new URL('../src/apple-touch-icon.png', import.meta.url))
-      return void res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-cache' }).end(png)
-    }
-
-    if (path !== '/') return void res.writeHead(404).end()
-    if (!auth.admits(req)) return void res.writeHead(200, loginHeaders).end(loginPage())
-
-    const client = await buildClient({ theme, scrollback })
-    const headers = { etag: client.etag, 'cache-control': 'no-cache' }
-    if (req.headers['if-none-match'] === client.etag) return void res.writeHead(304, headers).end()
-    res.writeHead(200, { ...headers, 'content-type': 'text/html' }).end(client.page)
+    res.writeHead(404).end()
   }
 
   // A throw in here would otherwise be the end of the supervisor and every PTY under
@@ -264,8 +267,8 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, session
       console.error('server: could not answer a request', err)
       if (res.headersSent) return void res.end()
       const spawnFailed = err?.syscall === 'spawn'
-      res.writeHead(spawnFailed ? 503 : 500, { 'content-type': 'text/plain' })
-        .end(spawnFailed ? 'this server cannot start a terminal right now' : String(err.message ?? err))
+      sendText(res, spawnFailed ? 503 : 500,
+        spawnFailed ? 'this server cannot start a terminal right now' : String(err.message ?? err))
     })
   })
 

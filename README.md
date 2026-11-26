@@ -1,14 +1,17 @@
 # afield
 
-Use the [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) coding agent from a browser on your phone or another machine. Pi runs on your computer; afield streams its real terminal, so the commands and extensions you use at the desk work the same way. Sessions keep running when you disconnect, as long as the server and computer stay up.
+Use the [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) coding agent from your phone or another computer. You run a small server and `afield` streams the **real terminal** to other devices. Your custom pi extensions, commands, etc. should all work.
 
-- Watch and type in one session from several devices at once.
-- Attach from a normal terminal too: `afield attach NAME`.
-- Open a plain terminal running your shell, beside pi or without it.
-- Run several sessions on one server and switch between them from the menu.
+- You get the full TUI app in the browser, not a new HTML/CSS interface to pi.
+- Multiplayer: several devices can watch and type into a pi session at the same time.
+- Connect from a browser/PWA or run `afield attach` on your computer to access the pi session in the terminal.
+- Sessions can keep running while you're not connected, as long as the server stays up.
+- Optional tabs for switching between multiple running pi sessions.
+- Can also run a plain terminal or many other apps besides pi.
+
 
 <p>
-  <img src="docs/screenshot-keyboard.png" width="300" alt="Terminal view with the iOS keyboard up: pi's transcript and own input box above the key bar and status strip">
+  <img src="docs/screenshot-keyboard.png" width="300" alt="Terminal view with the iOS keyboard up: pi's transcript and own input box above the key bar">
     &nbsp;
   <img src="docs/screenshot-scrollback.png" width="300" alt="Scrolled back through a transcript, with a ↓ N new button counting new output">
 </p>
@@ -16,28 +19,33 @@ Use the [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) codi
 ## Requirements
 
 - **Node 22+** on macOS or Linux.
-- **Optional: pi.** Without it, run `serve --no-pi` to offer only shell terminals.
-- **A trusted tunnel/VPN/network.** The sign-in key is sent over plain HTTP. Using Tailscale or a Cloudflare Tunnel are good solutions.
+- **pi** Not strictly required. Run `serve --no-pi` to offer only shell terminals to clients.
+- **Trusted tunnel/VPN/network** No E2E encryption. You should set up Tailscale, Cloudflare Tunnel, etc. for use in production.
 
-## Quick start
+## Getting started
 
-In the folder you want pi to work in, run:
-
+In the folder you want pi to start in, run one of:
 ```sh
+# To test just on your local computer
+npx afield
+
+# To share with your network (not encrypted - trusted networks only!)
 npx afield --bind 0.0.0.0
+
+# To run through a disposable Cloudflare Tunnel
+npx afield --quick-tunnel
 ```
 
-Leave that terminal open. On a device on the same network, scan the QR code or visit the link. (On iPhone, **Add to Home Screen** gives you more rows and keeps the sign-in.)
+Leave that terminal open. Use the URL or QR code to access pi in a browser.
 
-Without `--bind 0.0.0.0` the server only listens on localhost, so open the printed link on this computer. `npm install -g afield` lets you type `afield` instead of `npx afield`.
+In another terminal run `npx afield attach` to access the pi session from the command line.
 
-## Remote access
+## Remote access & security
 
-There is no afield service or account. You run the server and choose how to reach it: your network, Tailscale, or an HTTPS tunnel. The sign-in key protects every connection. Tailscale and Cloudflare Access also control who can reach the server.
+Afield requires a sign-in key by default, but the app does not provide end-to-end encryption nor a public relay service. You should use it with Tailscale, Cloudflare Tunnel, VPN, or similar to secure access.
 
-- **This computer:** run `afield` and open the link it prints.
-- **Away from home:** install Tailscale on both devices, then `afield serve --bind <tailnet-IP>` using the address from `tailscale ip -4`. With MagicDNS add `--hostname <machine-name>`.
-- **Public URL:** use an HTTPS tunnel or proxy, with `serve --hostname <public name>`.
+- **Just trying it out:** `afield serve --quick-tunnel` gives a temporary public URL, no account needed. The address will change with each restart.
+- **Public URL:** the app checks the Origin of client requests so the server needs to know the address of the HTTPS tunnel or proxy, `serve --hostname afield.example.com`
 
 ### Tailscale
 
@@ -51,7 +59,7 @@ Scan the printed QR code. With MagicDNS add `--hostname <machine-name>`; the QR 
 
 ### Cloudflare tunnel
 
-Any tunnel or proxy that serves HTTPS and forwards to the server works. For a Cloudflare tunnel you need `cloudflared` and a domain on Cloudflare. Once:
+For a Cloudflare tunnel you need `cloudflared` and a zone (domain) set up on Cloudflare. Once:
 
 ```sh
 cloudflared tunnel login
@@ -66,29 +74,27 @@ cloudflared tunnel run --url http://127.0.0.1:7681 afield
 afield serve --hostname pi.example.com
 ```
 
-Using it with `--hostname`, the QR code and link use `https://` and that name. The sign-in key secures the connection, but I would recommend putting Cloudflare Access in front of the site anyway - it's free and works.
+The sign-in key secures the connection, but I recommend adding Cloudflare Access to restrict access anyway - it's free and makes it considerably more secure.
 
 Behind a proxy, pass the public name with `--hostname` or `AFIELD_HOSTNAME`. IP addresses and `localhost` always work, but the terminal won't connect under any other name. Only browser WebSocket handshakes are checked.
 
-### Connection problems
 
-- **Phone can't load the page:** the QR code uses the first address the server found, which may belong to a Docker or VPN network. Use `--bind` with the computer's Wi-Fi address instead of `0.0.0.0`.
-- **Page loads, terminal never connects:** check the server output, and pass `--hostname` when a proxy presents a public name.
+### The sign-in key
 
-## Sign-in and security
+Each browser signs in once with a key. The key is created on first use and kept in `~/.config/afield/key`, or under `$XDG_CONFIG_HOME`. Run `afield set-key` to choose your own. Keys are NOT case sensitive and spaces/dashes are ignored. Signing in survives server restarts. Delete the file or set a new key and restart the server to sign every device out. `serve --no-sign-in` lets every connection in.
 
-Each browser signs in once with a key. The key is created on first use and kept in `~/.config/afield/key`, or under `$XDG_CONFIG_HOME`. Run `afield set-key` to choose your own. Capitals, spaces and dashes don't count. `serve` prints the key with a QR code and sign-in links; CLI commands read it from the file. Signing in survives server restarts. Delete the file or set a new key and restart the server to sign every device out. `serve --no-sign-in` lets every connection in.
+Be careful:
 
-The key opens a shell on your computer:
-
-- **Plain HTTP:** with `--bind 0.0.0.0` the key can be read off the network. Use it only on a trusted network.
-- **Logs and history:** sign-in links carry the key in their address, so a proxy may log it and browser history may keep it. Type the key into the sign-in page to avoid this.
+- **Plain HTTP:** with something like `--bind 0.0.0.0` the key can be read by anyone who can see your network traffic.
+- **Logs and history:** sign-in links can carry the key in their address, so a proxy may log it and browser history may keep it. Type the key into the sign-in page to avoid this.
 - **Guessing:** attempts are not limited, so a key you pick with `set-key` should be long.
 
 ## Using afield
 
+Run `afield --help` for every command and option. The core commands:
+
 ```sh
-afield serve              # start the server
+afield                    # start the server
 afield sessions           # list running sessions and viewer counts
 afield new                # start a fresh pi in this folder and attach
 afield new --shell        # start a terminal running your $SHELL instead
@@ -96,34 +102,26 @@ afield attach NAME        # join a session in this terminal, Ctrl-] detaches
 afield end NAME           # stop a session after confirmation
 ```
 
-Bare `afield` starts the server, or lists running sessions if it is already up. `NAME` matches a session's label, folder, path or ID, ignoring case. Omit it to choose from a list, or give a number to select that row from `afield sessions`.
-
-```sh
-afield end --yes NAME               # skip confirmation
-afield serve pi --model MODEL       # pass arguments to pi
-afield serve --no-pi                # terminals only, for a machine without pi
-afield serve --port 1234            # choose the port
-```
+Bare `afield` starts the server, the same as `afield serve`. `NAME` matches a session's label, folder, path or ID, ignoring case. Omit it to choose from a list, or give a number to select that row from `afield sessions`.
 
 ### Sessions
 
-- A browser reopens the last conversation it viewed, or a running session. On a first visit it opens the most recent pi conversation, which may be in another folder.
-- Pick a saved conversation from the `≡` menu to start or join it. Leaving, detaching or disconnecting keeps a session running; switching sessions does not end the previous one.
-- **New pi session** offers the folder where you ran `serve`, folders from saved conversations and **Navigate to folder…**. `--new-dir DIR` changes the default. **New terminal** offers the same folders and runs `$SHELL` as a login shell. A terminal has no transcript, so it is gone once it ends.
-- **End** stops a session without deleting its transcript. Tap twice to confirm. Exiting pi or the shell does the same.
-- Up to ten sessions run at once; `--cap N` changes the limit. At the limit you choose one to end before starting another.
-
-The menu lists running conversations first, then saved ones, each newest first. Subagent runs and other forked conversations aren't listed separately. pi's `/new` and `/resume` switch conversations without disconnecting viewers; `/resume` into a transcript already open elsewhere is refused.
-
-○ marks a running session. With pi 1.1.0+, ⏳️ marks one that is working and ● marks one that stopped while nobody was watching, either finished or waiting for you.
+- In the browser, use `≡` to start, join, switch, or end sessions.
+- Sessions keep running when you leave, switch, or disconnect.
+- New sessions default to the folder where you ran `serve`; `--new-dir DIR` changes this.
+- Terminals are not saved after they exit.
+- The default limit is 10 running sessions; `--cap N` changes it.
 
 ### Phone controls
 
-- **Key bar:** `⌃`, `⇧` and `⌥` are sticky. Tap `⌃`, then `c` for Ctrl-C. Backspace and arrows repeat when held. `⌨` toggles the keyboard and `≡` opens the menu.
-- **Scrolling:** drag to scroll. Tap **↓ N new** to jump to the bottom.
-- **Menu:** sessions, Top/Bottom, Paste, terminal size, zoom, reconnect, Clear view, Reload app and diagnostics. ⚡ appears while connecting or disconnected.
+| Control | Action |
+|---|---|
+| `⌃`, `⇧`, `⌥` | Sticky modifiers. Tap `⌃`, then `c` for Ctrl-C |
+| `⌨` | Toggle the keyboard |
+| `≡` | Menu: Sessions, display options, and diagnostics |
+| **↓ N new** | Jump to the newest output |
 
-Short disconnects keep the last screen visible and replay your keystrokes once reconnected.
+Drag to scroll. Hold Backspace or an arrow to repeat. `⚡` means connecting or disconnected; short disconnects preserve the screen and replay your keystrokes after reconnecting.
 
 ### Configuration
 
@@ -137,12 +135,12 @@ Short disconnects keep the last screen visible and replay your keystrokes once r
 - **Viewers share one terminal size.** The narrowest viewer sets both rows and columns.
 - **Stopping the server ends all sessions.** After a restart, an open page reopens the same conversation, minus any reply in progress.
 
-## Optional pi extension
+## Optional pi footer extension
 
-**Footer** shows the current model and thinking level on an iPhone home-screen app, where pi's own footer gets cut off. With `pi-subagents` installed it also counts background subagents as work in progress. It does not draw in a browser tab or an Android home-screen app, and does nothing outside afield.
+**Elastic footer** replaces pi's footer with one that fits a phone-width terminal. As the screen narrows it drops the cache token counts first, then the token counts, etc. It applies wherever pi runs, not just in afield.
 
 ```sh
-pi install "$(npm root -g)/afield/pi-extensions/afield-footer.ts"
+pi install "$(npm root -g)/afield/pi-extensions/elastic-footer.ts"
 ```
 
 ## Development

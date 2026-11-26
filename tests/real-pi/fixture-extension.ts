@@ -64,7 +64,8 @@ export default function (pi: ExtensionAPI) {
 	// Commands are checked before input hooks. Everything else is swallowed so a
 	// typo in this fixture can never become a provider request.
 	pi.on("input", () => ({ action: "handled" }));
-	pi.on("session_start", (event) => {
+	pi.on("session_start", (event, ctx) => {
+		ctx.ui.setStatus("afield", "afield");
 		if (event.reason === "startup") appendLine(`AFIELD_EXTENSION_READY pid=${process.pid}`);
 	});
 }

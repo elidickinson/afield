@@ -13,7 +13,6 @@ import { until } from '../until.js'
 const INPUT = 0x30
 const OUTPUT = 0x30
 const SET_SIZE = 0x33
-const FOOTER = 0x34
 const execFileAsync = promisify(execFile)
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -33,7 +32,6 @@ const connectViewer = async (url, columns, rows) => {
   let lastOutput = Date.now()
   let outputCount = 0
   let raw = ''
-  const footers = []
 
   ws.on('message', data => {
     const frame = Buffer.from(data)
@@ -47,8 +45,6 @@ const connectViewer = async (url, columns, rows) => {
       if (size.columns !== core.getCols() || size.rows !== core.getRows()) {
         core.resize(size.columns, size.rows)
       }
-    } else if (frame[0] === FOOTER) {
-      footers.push(JSON.parse(frame.subarray(1).toString()))
     }
   })
 
@@ -73,7 +69,6 @@ const connectViewer = async (url, columns, rows) => {
     quiet,
     outputCount: () => outputCount,
     raw: () => raw,
-    footers: () => footers,
     input: text => ws.send(Buffer.concat([Buffer.from([INPUT]), Buffer.from(text)])),
     resize: (cols, nextRows) => ws.send(Buffer.from(`1${JSON.stringify({ columns: cols, rows: nextRows })}`)),
     close: () => ws.terminate(),
@@ -86,7 +81,7 @@ const expectedIds = Array.from({ length: 100 }, (_, i) => i)
 test('real pi keeps an attached and post-resize viewer coherent', { timeout: 60_000 }, async t => {
   const agentDir = await mkdtemp(join(tmpdir(), 'afield-real-pi-'))
   const extension = resolve('tests/real-pi/fixture-extension.ts')
-  const footerExtension = resolve('pi-extensions/afield-footer.ts')
+  const footerExtension = resolve('pi-extensions/elastic-footer.ts')
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR
   const previousOffline = process.env.PI_OFFLINE
   const restoreEnvironment = () => {
@@ -116,7 +111,6 @@ test('real pi keeps an attached and post-resize viewer coherent', { timeout: 60_
         '-e', extension, '-e', footerExtension,
       ],
     })
-    restoreEnvironment()
 
     await new Promise(resolve => server.http.on('listening', resolve))
     const url = `ws+unix://${socketPath}:/ws`
@@ -124,12 +118,6 @@ test('real pi keeps an attached and post-resize viewer coherent', { timeout: 60_
     const early = await connectViewer(url, 80, 24)
     viewers.push(early)
     await waitFor(() => early.text().includes('AFIELD_EXTENSION_READY'), 'real pi and test extension startup')
-    await waitFor(() => early.screen().some(line => line.includes('afield')), 'afield indicator in pi footer')
-    await waitFor(() => early.footers().length > 0, 'a status-strip frame from the afield-footer extension')
-    const footer = early.footers().at(-1)
-    assert.equal(typeof footer.provider, 'string', 'the strip names the model\'s provider')
-    assert.equal(typeof footer.id, 'string', 'the strip names the model')
-    assert.ok('thinking' in footer, 'the strip carries the thinking level')
     // pi reports its status as its UI starts, and only because the server asks it to.
     assert.match(early.raw(), /\x1b\]7501;state=[a-z]+/, 'pi\'s program status (OSC 7501) reaches viewers')
     const ready = early.text().match(/AFIELD_EXTENSION_READY pid=(\d+)/)
