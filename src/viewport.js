@@ -56,14 +56,18 @@ export function readViewport() {
  * Chrome passes through readings that mix the two orientations. Never from a
  * panned page: iOS pans to show a focused field over the keyboard and shrinks
  * `innerHeight` by the pan, which closes the gap the keyboard is measured by.
+ * Returns the reading when it differs from the one already kept.
  */
 export function rememberKeyboardDown() {
   const s = readViewport()
   const l = deriveLayout(s)
-  if (!l || l.keyboardUp || s.offsetTop > 0) return
+  if (!l || l.keyboardUp || s.offsetTop > 0) return null
   const all = keyboardDown()
-  all[s.innerWidth] = { innerHeight: s.innerHeight, insetBottom: s.insetBottom }
+  const entry = { innerHeight: s.innerHeight, insetBottom: s.insetBottom }
+  if (JSON.stringify(all[s.innerWidth]) === JSON.stringify(entry)) return null
+  all[s.innerWidth] = entry
   sessionStorage.setItem(KEYBOARD_DOWN, JSON.stringify(all))
+  return entry
 }
 
 /** Cell metrics for the current font, measured rather than assumed. */

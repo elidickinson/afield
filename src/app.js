@@ -1,7 +1,6 @@
 // The client: wires the terminal to the socket, and owns the layout, the key
 // bar, the menu and the on-screen diagnostics.
 import { WTerm } from '../vendor/wterm/packages/@wterm/dom/src/index.ts'
-import { WasmBridge } from '@wterm/core'
 import { TtydConnection } from './transport.js'
 import { readViewport, rememberKeyboardDown, deriveLayout, horizontalLayout, validVisualHeight, gridFor, measureCell, KEY_BAR_H } from './viewport.js'
 import { keySequence } from './keys.js'
@@ -354,7 +353,11 @@ function applyLayout() {
   // by the distance scrolled when it pans the page to show a focused field.
   const { height } = visualViewport
   if (!validVisualHeight(height)) return null
-  if (height >= document.documentElement.clientHeight) window.scrollTo(0, 0)
+  if (height >= document.documentElement.clientHeight) {
+    // Once per burst, like the events (see onViewportChange).
+    if (window.scrollY !== 0 && settle === null) record('scrollTo')
+    window.scrollTo(0, 0)
+  }
   const snap = readViewport()
   const l = deriveLayout(snap)
   if (!l) return null
@@ -483,7 +486,6 @@ function applyServerSize(cols, rows) {
   state.cols = cols
   state.rows = rows
   term.resize(cols, rows)
-  meter?.resize(cols, rows)             // wrapping is width-dependent, so the meter must match
   sizeScreen()
   if (share !== null) keepReading(share)
 }
@@ -558,6 +560,7 @@ function fitGrid(l = deriveLayout(readViewport())) {
   if (!l) { fitted = null; return }
   fitted = { width: l.terminal.width, height: l.stableHeight }
   const { cols, rows } = gridFor(l.terminal.width - scrollbarGutter() - 2 * SIDE_PAD, l.stableHeight, state.cell)
+  record(`fit ${cols}x${rows}`)
   setGrid(cols, rows)
 }
 
@@ -569,16 +572,23 @@ let settle = null
 let fitted = null
 // How many viewport events the burst now settling has had.
 let burst = 0
+// Whether the last viewport event saw a valid visual height.
+let validHeight = true
 
 function onViewportChange(e) {
-  // A burst is logged as the event that began it and where it settled.
-  if (e && settle === null) record(e.type.replace('orientationchange', 'rotate'))
+  // A burst is logged as the event that began it and where it settled, plus
+  // any rotation inside it and any change in whether the height is valid.
+  const valid = validVisualHeight(visualViewport.height)
+  if (e && (settle === null || e.type === 'orientationchange')) record(e.type.replace('orientationchange', 'rotate'))
+  else if (valid !== validHeight) record(valid ? 'valid' : 'invalid')
+  validHeight = valid
   if (e) burst++
   applyLayout()
   clearTimeout(settle)
   settle = setTimeout(() => {
     settle = null
-    rememberKeyboardDown()
+    const down = rememberKeyboardDown()
+    if (down) record(`kb-down ${down.innerHeight}`)
     const l = applyLayout()
     // Rotating is a deliberate act and landscape is worth ~2x the columns, so
     // it refits. The keyboard is not deliberate and never touches the grid:
@@ -657,31 +667,17 @@ const atBottom = () => screen.scrollHeight - screen.scrollTop - screen.clientHei
 // every visible row up one, including rows under the reader's eye, so a
 // flowing stream moves the page the reader is on. Holding pauses the terminal
 // rather than corrupting it: bytes replay in order the moment the reader
-// returns to the bottom, and the button that offers the way back counts what
-// is waiting.
+// returns to the bottom; the way-back button offers the return.
 const HELD_MAX = 4 * 1024 * 1024
-const TO_BOTTOM_LABEL = toBottom.textContent
 const held = []
+// Read-only count for the scroll specs; the queue stays private so heldBytes can't desync.
+Object.defineProperty(window.afield, 'heldCount', { get: () => held.length })
 let heldBytes = 0
 // True across a resize's reflow: term.resize empties the rendered rows, so
 // for one turn the scroller is "at the bottom" by geometry alone, and output
 // or a flush acting on that would change content under a parked reader. Set
 // by keepReading, cleared when its re-pin settles or gives up.
 let resettling = false
-// An honest "N new" needs a terminal, not byte arithmetic: a repainting
-// program emits a newline per rewritten row while scrolling nothing, and
-// wrapping emits none while scrolling plenty. A second core, fed the held
-// bytes out-of-band, scrolls for real — its scrollback count IS the rows the
-// stream would have pushed past the eye. That count pins at the meter's own
-// 1000-line cap;
-// "1000+" is all a reader that far behind needs to know.
-let meter = null
-const ED3 = new Uint8Array([0x1b, 0x5b, 0x33, 0x4a])
-
-const labelHeld = () => {
-  const n = meter.getScrollbackCount()
-  toBottom.textContent = n >= 1000 ? '↓ 1000+ new' : `↓ ${n} new`
-}
 // The client sends size with its handshake and the server answers with a
 // snapshot — and it sends the pair again on resize and folder switch, with
 // no connection-state transition to watch for. So a size report is the one
@@ -713,7 +709,7 @@ function flushHeld() {
   if (!held.length) return
   // Shift-per-write, not splice-then-write: a write that throws mid-replay
   // costs the rest of the queue, not the whole of it — and the finally puts
-  // the label and the pending grid back whatever happened.
+  // the pending grid back whatever happened.
   try {
     while (held.length) {
       const bytes = held.shift()
@@ -721,8 +717,6 @@ function flushHeld() {
       term.write(bytes)
     }
   } finally {
-    meter.writeRaw(ED3)               // scrollback count back to zero
-    toBottom.textContent = TO_BOTTOM_LABEL
     applyPendingGrid()
   }
 }
@@ -731,8 +725,6 @@ function flushHeld() {
 function dropHeld() {
   held.length = 0
   heldBytes = 0
-  meter.writeRaw(ED3)
-  toBottom.textContent = TO_BOTTOM_LABEL
   // A dropped hold rides a PTY reset or a view wipe: the field mirror's line
   // no longer exists, so the next diff must start from an empty field.
   term.input?.resetMirror()
@@ -776,13 +768,11 @@ function deliver(bytes) {
   if (live) { term.write(bytes); applyPendingGrid(); return }
   held.push(bytes)
   heldBytes += bytes.length
-  meter.writeRaw(bytes)
   // Past the cap this is a memory valve, nothing more: the replay lands under
   // wterm's own follow/compensation logic, which keeps the reader's line put,
   // and the hold resumes with the next chunk. A reader this far ahead of the
   // stream is not reading.
   if (heldBytes > HELD_MAX) flushHeld()
-  else labelHeld()
 }
 
 function onScroll() {
@@ -1440,7 +1430,8 @@ function diagnosticText() {
   const sb = b ? `${b.getScrollbackCount()} rows` : 'no core'
   return [
     `build    ${BUILD_ID}   standalone ${s.standalone}`,
-    `inner    ${s.innerWidth}x${s.innerHeight}   visual ${Math.round(s.visualWidth)}x${Math.round(s.visualHeight)} @${s.offsetTop}`,
+    `ua       ${navigator.userAgent}`,
+    `inner    ${s.innerWidth}x${s.innerHeight}   visual ${Math.round(s.visualWidth)}x${Math.round(s.visualHeight)} @${s.offsetTop} scale ${visualViewport.scale}`,
     `insets   t${s.insetTop} r${s.insetRight} b${s.insetBottom} l${s.insetLeft}`,
     l ? `keyboard ${l.keyboardHeight} (up ${l.keyboardUp})   ${l.orientation}` : 'keyboard unknown (invalid visual height)',
     `bar      ${l ? `${l.keyBarHeight} (pad ${l.keyBarPadBottom})  ` : ''}rect ${JSON.stringify(bar.getBoundingClientRect().toJSON().top)}..${Math.round(bar.getBoundingClientRect().bottom)}`,
@@ -1455,21 +1446,26 @@ function diagnosticText() {
 
 // What the viewport reported around recent events. A layout glitch only shows
 // after the moment that caused it, and opening the menu to read the numbers
-// puts the keyboard away, so the lead-up has to be on record already.
+// puts the keyboard away, so the lead-up has to be on record already. Kept
+// across reloads, since a reload is often the first thing tried after a fault.
 const LOG_MAX = 50
-const layoutLog = []
+const LAYOUT_LOG = 'afield-layout-log'
+const layoutLog = JSON.parse(sessionStorage.getItem(LAYOUT_LOG) ?? '[]')
 let lastReading = ''
 
 const viewportReading = () =>
-  `in${window.innerHeight} vv${Math.round(visualViewport.height)}@${Math.round(visualViewport.offsetTop)} y${Math.round(window.scrollY)}`
+  `in${window.innerHeight} vv${Math.round(visualViewport.width)}x${Math.round(visualViewport.height)}@${Math.round(visualViewport.offsetTop)}` +
+  ` y${Math.round(window.scrollY)} ch${document.documentElement.clientHeight} r${window.screen.orientation?.angle} s${visualViewport.scale}`
 
 function record(what) {
   lastReading = viewportReading()
   const flags = (document.activeElement === terminalInput() ? 'F' : '-') +
     (document.hasFocus() ? 'W' : '-') + (document.hidden ? 'H' : 'V')
-  const time = new Date().toTimeString().slice(0, 8)
+  const now = new Date()
+  const time = `${now.toTimeString().slice(0, 8)}.${String(now.getMilliseconds()).padStart(3, '0')}`
   layoutLog.unshift(`${time} ${what.padEnd(10)} ${lastReading} app${parseInt(app.style.height)} ${flags}`)
   layoutLog.length = Math.min(layoutLog.length, LOG_MAX)
+  sessionStorage.setItem(LAYOUT_LOG, JSON.stringify(layoutLog))
 }
 
 function showDiagnostics() {
@@ -1479,6 +1475,7 @@ function showDiagnostics() {
     'newest first. settled N: after N viewport events',
     'poll: the readings changed with no event',
     'F field focused, W window focused, V visible',
+    'ch root clientHeight, r screen angle, s scale',
     ...layoutLog,
   ].join('\n')
 }
@@ -1636,8 +1633,6 @@ async function main() {
   // The server's snapshot carries this many lines of history; a core keeping
   // fewer would drop the oldest of them on arrival.
   term.bridge.setScrollbackLines(Number(document.querySelector('meta[name=scrollback]').content))
-  meter = await WasmBridge.load()
-  meter.init(state.cols, state.rows)
 
   screen.addEventListener('scroll', onScroll)
   toBottom.addEventListener('click', () => { stopReading(); screen.scrollTop = screen.scrollHeight })
@@ -1646,6 +1641,7 @@ async function main() {
   tabs.addEventListener('scroll', updateTabArrows)
   new ResizeObserver(updateTabArrows).observe(tabs)
 
+  record('load')
   fitGrid(applyLayout())
   // env() insets are not resolved on the first pass, so the first fit is short
   // by the bottom inset and leaves rows permanently below the fold. Refit once

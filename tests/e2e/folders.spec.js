@@ -529,7 +529,7 @@ test('the menu fits the screen, with the readout folded away', async ({ page }) 
   await page.locator('[data-act=diag]').tap()
   await expect(page.locator('#diag')).toContainText('build')
   // Opening the menu took focus from the terminal, and the log has it.
-  await expect(page.locator('#diag')).toContainText(/\d\d:\d\d:\d\d blur/)
+  await expect(page.locator('#diag')).toContainText(/\d\d:\d\d:\d\d\.\d{3} blur/)
   await expect(page.locator('#places')).toBeHidden()
   const open = await page.evaluate(() => ({
     visible: document.querySelector('.menu-card').clientHeight,

@@ -13,7 +13,7 @@ Use the [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) codi
 <p>
   <img src="docs/screenshot-keyboard.png" width="300" alt="Terminal view with the iOS keyboard up: pi's transcript and own input box above the key bar">
     &nbsp;
-  <img src="docs/screenshot-scrollback.png" width="300" alt="Scrolled back through a transcript, with a ↓ N new button counting new output">
+  <img src="docs/screenshot-scrollback.png" width="300" alt="Scrolled back through a transcript, with a ↓ latest button offering the way back">
 </p>
 
 ## Requirements
@@ -119,7 +119,7 @@ Bare `afield` starts the server, the same as `afield serve`. `NAME` matches a se
 | `⌃`, `⇧`, `⌥` | Sticky modifiers. Tap `⌃`, then `c` for Ctrl-C |
 | `⌨` | Toggle the keyboard |
 | `≡` | Menu: Sessions, display options, and diagnostics |
-| **↓ N new** | Jump to the newest output |
+| **↓ latest** | Jump to the newest output |
 
 Drag to scroll. Hold Backspace or an arrow to repeat. `⚡` means connecting or disconnected; short disconnects preserve the screen and replay your keystrokes after reconnecting.
 

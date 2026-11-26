@@ -63,12 +63,14 @@ test('a saturated scrollback holds output rather than swap content under a parke
   expectFrozenTrace(trace)
 
   // The stream fed the whole window and none of it rendered: it is waiting.
-  await expect(page.locator('#to-bottom')).toContainText(/\d+ new/)
+  await expect.poll(() => page.evaluate(() => window.afield.heldCount)).toBeGreaterThan(0)
+  // Held output or not, the badge never claims "new" — it reads "↓ latest".
+  await expect(page.locator('#to-bottom')).toHaveText('↓ latest')
 
-  // Returning to the bottom replays it, newest last — into the live grid.
-  // The poll watches the rows, not the button: the flush resets the label
-  // before wterm renders the bytes, so only the DOM proves the replay landed.
+  // Returning to the bottom replays it, newest last — into the live grid. The
+  // queue must drain — the held bytes flushed, not lost — and the rows land.
   await scrollToBottom(page)
+  await expect.poll(() => page.evaluate(() => window.afield.heldCount)).toBe(0)
   const newestIn = () => page.evaluate(() => {
     const rows = [...document.getElementById('screen').querySelectorAll('.term-row')].slice(-40)
     return Math.max(...rows.map(r => Number(/(?:scrollback|stream) line (\d+)/.exec(r.textContent)?.[1])).filter(Number.isFinite), 0)
@@ -141,19 +143,19 @@ test('a keystroke while held returns to live rather than type blind', async ({ p
   await ready(page)
   await fillScrollback(page, 600)
 
-  // Park until the hold is counting, then type: wterm's own keystroke jump
+  // Park until the hold has bytes, then type: wterm's own keystroke jump
   // returns the box to the bottom, the hold flushes from there, and the echo
   // renders instead of queueing behind the reader's back.
   await stream(page, 40)
   await startScrollTrace(page, { parkAt: 0.5 })
-  await expect(page.locator('#to-bottom')).toContainText(/\d+ new/)
+  await expect.poll(() => page.evaluate(() => window.afield.heldCount)).toBeGreaterThan(0)
 
   await page.locator('#screen textarea').pressSequentially('echo typed-live')
   await expect.poll(() => page.evaluate(() => {
     const screen = document.getElementById('screen')
     return screen.scrollHeight - screen.scrollTop - screen.clientHeight < 5
   })).toBe(true)
-  await expect(page.locator('#to-bottom')).toHaveText('↓ latest')
+  await expect(page.locator('#to-bottom')).toBeHidden()
   // fake-pi reads input between stream ticks, so the echo trails the stream.
   await expect.poll(() => page.evaluate(() => {
     const rows = [...document.getElementById('screen').querySelectorAll('.term-row')].slice(-14)
@@ -166,9 +168,9 @@ test('a reconnect snapshot lands rather than queue behind a parked reader', asyn
   await ready(page)
   await fillScrollback(page, 1400)              // saturate: the ring is rotating
 
-  await stream(page, 40)
+  await stream(page, 80)                       // outlasts the reconnect's snapshot tail
   await startScrollTrace(page, { parkAt: 0.4 })
-  await expect(page.locator('#to-bottom')).toContainText(/\d+ new/)
+  await expect.poll(() => page.evaluate(() => window.afield.heldCount)).toBeGreaterThan(0)
   await page.waitForTimeout(600)               // the park's re-window render lands
 
   // Drop the socket from inside, the way a sleep/wake does from outside.
@@ -177,16 +179,20 @@ test('a reconnect snapshot lands rather than queue behind a parked reader', asyn
   // count returns to zero — so the next render redraws the window wholesale
   // against the fresh core. Queued instead, none of that happens and the
   // reader keeps looking at a screen from before the drop.
+  const clearsBefore = await page.evaluate(() => window.afield.term.bridge.getScrollbackClearCount())
   await page.evaluate(() => window.afield.conn.ws.close())
   // Anchored: "disconnected" contains "connected" as a substring.
   await expect.poll(() => page.locator('#menu-state').textContent(), { timeout: 10_000 }).toMatch(/^connected/)
+  // The snapshot resets the core with a clear-scrollback: the clear count must
+  // advance, proving it landed rather than the reader staying on the old window.
+  await expect.poll(() => page.evaluate(() => window.afield.term.bridge.getScrollbackClearCount())).toBeGreaterThan(clearsBefore)
   await expect.poll(() => drawnWindow(page), { timeout: 5_000 }).toMatchObject({ bad: 0, core: 1000 })
   const fr = await drawnWindow(page)
   expect(fr.rows).toBeGreaterThan(20)          // the window actually drew...
   expect(fr.rows).toBeLessThan(200)            // ...as a window, not the whole buffer
 
-  // The hold still works after the snapshot: parked means new output counts.
-  await expect.poll(() => page.locator('#to-bottom').textContent(), { timeout: 5_000 }).toMatch(/\d+ new/)
+  // The hold still works after the snapshot: the stream keeps arriving and is held.
+  await expect.poll(() => page.evaluate(() => window.afield.heldCount), { timeout: 5_000 }).toBeGreaterThan(0)
   await stopScrollTrace(page)
 })
 
@@ -205,7 +211,7 @@ test('rotation keeps the drawn window honest across visits into history', async 
   // rotates past what the window showed. Park again: the re-window render
   // must draw the advanced core, not anything stale from the first visit.
   await scrollToBottom(page)
-  await expect.poll(() => page.locator('#to-bottom').textContent()).toBe('↓ latest')
+  await expect(page.locator('#to-bottom')).toBeHidden()
   await page.waitForTimeout(600)               // the flush advances the core at the cap
   await startScrollTrace(page, { parkAt: 0.6 })
   await page.waitForTimeout(900)
@@ -221,14 +227,13 @@ test('a resize snapshot supersedes a parked reader\'s hold', async ({ page }) =>
   await stream(page, 40)
   await startScrollTrace(page, { parkAt: 0.5 })
   // Let the stream end before resizing, so the hold is nonzero and settled.
-  let last = null
+  let last = -1
   await expect.poll(async () => {
-    const now = await page.locator('#to-bottom').textContent()
-    const same = now === last && /\d+ new/.test(now)
+    const now = await page.evaluate(() => window.afield.heldCount)
+    const same = now === last && now > 0
     last = now
     return same
   }, { intervals: Array(24).fill(400) }).toBe(true)
-  const before = Number(/↓ (\d+) new/.exec(await page.locator('#to-bottom').textContent())?.[1])
   const initial = await page.evaluate(() => ({ cols: window.afield.state.cols, rows: window.afield.state.rows }))
   expect(initial).not.toEqual({ cols: 50, rows: 30 })
 
@@ -238,9 +243,8 @@ test('a resize snapshot supersedes a parked reader\'s hold', async ({ page }) =>
   await expect.poll(() => page.evaluate(() => [window.afield.state.cols, window.afield.state.rows]), { timeout: 10_000 }).toEqual([50, 30])
   await page.waitForTimeout(1500)              // the snapshot, and fake-pi's redraw behind it
 
-  // A queued snapshot would inflate the unread counter by hundreds.
-  const after = Number(/↓ (\d+) new/.exec(await page.locator('#to-bottom').textContent())?.[1] ?? '0')
-  expect(after).toBeLessThan(before + 100)
+  // The snapshot supersedes the hold: it is dropped, not queued.
+  await expect.poll(() => page.evaluate(() => window.afield.heldCount)).toBe(0)
 
   // Returning live must not replay the held bytes over the snapshot's history.
   const lines = await scrollbackCount(page)
@@ -261,7 +265,7 @@ test('a growing scrollback holds output rather than push past a parked reader', 
   // the reader is parked over a terminal that has paused.
   expectFrozenTrace(trace)
 
-  await expect(page.locator('#to-bottom')).toContainText(/\d+ new/)
+  await expect.poll(() => page.evaluate(() => window.afield.heldCount)).toBeGreaterThan(0)
 
   // The flush lands the held rows: growth resumes, beneath and unseen.
   const before = trace[trace.length - 1].height
