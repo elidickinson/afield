@@ -137,7 +137,7 @@ test('two sessions run at once, each its own screen', async () => {
   }
 })
 
-test('GET /places?running=1 orders unwatched then quietest', async () => {
+test('GET /places?running=1 orders quietest first, watched or not', async () => {
   const store = await storeFor([{ name: 'one', id: 'a' }, { name: 'two', id: 'b' }, { name: 'three', id: 'c' }])
   const { supervisor, base, page } = await start({ sessionDir: store.sessionDir })
   const watched = join(base, 'a')
@@ -152,16 +152,14 @@ test('GET /places?running=1 orders unwatched then quietest', async () => {
     }
     const children = Object.fromEntries(supervisor.registry.running().map(child => [child.sessionId, child]))
     const future = Date.now() + 60_000
-    children.a.joinedAt = future + 30
-    children.b.joinedAt = future + 20
-    children.c.joinedAt = future + 10
     children.a.lastOutputAt = future + 10
-    children.b.lastOutputAt = future + 20
-    children.c.lastOutputAt = future + 30
+    children.b.lastOutputAt = future + 30
+    children.c.lastOutputAt = future + 20
     const { sessions } = await fetch(`${page}/places?running=1`).then(r => r.json())
     assert.equal(typeof sessions[0].startedAt, 'number')
-    assert.deepEqual(sessions.map(s => s.id), ['b', 'c', 'a'])
-    assert.deepEqual(sessions.map(s => s.active), [future + 20, future + 30, future + 10])
+    assert.deepEqual(sessions.map(s => s.id), ['a', 'c', 'b'])
+    assert.deepEqual(sessions.map(s => s.active), [future + 10, future + 20, future + 30])
+    assert.equal(sessions[0].viewers, 1, 'the watched session is not held back')
   } finally {
     watched.close()
     await supervisor.close()

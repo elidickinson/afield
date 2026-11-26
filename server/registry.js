@@ -83,18 +83,26 @@ export class Registry {
   /** Join a current conversation if it is live, otherwise start another PTY.
    *  Null when the cap is already reached: ending something is the user's
    *  call, made from the pick list, never this registry's. */
-  async ensure(sessionId, cwd) {
+  async ensure(sessionId, cwd, options) {
     const existing = this.owner(sessionId, cwd)
     if (existing) {
       existing.joinedAt = Date.now()
       return existing
     }
-    return this.start(sessionId, cwd)
+    return this.start(sessionId, cwd, options)
   }
 
   /** A shell's `sessionId` names no conversation; it only keeps the session
-   *  apart from every other, so nothing downstream needs telling the kinds apart. */
-  async start(sessionId, cwd, { kind = 'pi' } = {}) {
+   *  apart from every other, so nothing downstream needs telling the kinds apart.
+   *
+   *  `resume` says the conversation named by `sessionId` already exists — a
+   *  saved one being reopened, from the menu or after a restart — and is the
+   *  one case pi is handed `--session-id`, which opens that transcript. A
+   *  fresh session is not: pi's own lookup
+   *  would only warn that the id just minted for it is nowhere in the store,
+   *  so pi mints the conversation id itself and the session extension reports
+   *  the real one once it is open. */
+  async start(sessionId, cwd, { kind = 'pi', resume = false } = {}) {
     if (!this.kinds.includes(kind)) throw new Error(`no ${kind} sessions here`)
     if (this.#children.size >= this.#cap) return null
     const n = ++this.#count
@@ -103,9 +111,11 @@ export class Registry {
     // transport nor runtime identity is derived from a Pi conversation ID.
     const socketPath = join(this.#socketDir, `afield-${n}.sock`)
     const identityPath = join(this.#socketDir, `afield-${n}.identity`)
+    // For a fresh pi this is afield's own handle, standing in until the
+    // session extension writes the conversation pi actually opened.
     writeFileSync(identityPath, JSON.stringify({ id: sessionId, cwd, at: Date.now() }))
     const [command, ...runtimeArgs] = kind === 'pi'
-      ? [this.#pi.command, ...this.#pi.args, '-e', SESSION_EXTENSION, '--session-id', sessionId]
+      ? [this.#pi.command, ...this.#pi.args, '-e', SESSION_EXTENSION, ...(resume ? ['--session-id', sessionId] : [])]
       : [this.#shell, '-l']
     let proc
     try {
@@ -119,7 +129,7 @@ export class Registry {
       throw err
     }
     const joinedAt = Date.now()
-    const child = { processId, sessionId, kind, proc, socketPath, identityPath, joinedAt, startedAt: joinedAt, seenAt: joinedAt, working: false, stoppedAt: 0, sockets: [] }
+    const child = { processId, sessionId, kind, proc, socketPath, identityPath, joinedAt, startedAt: joinedAt, seenAt: joinedAt, lastOutputAt: joinedAt, working: false, stoppedAt: 0, sockets: [] }
     this.#children.set(processId, child)
     let settled = false
     let resolveGone
@@ -139,8 +149,8 @@ export class Registry {
         .finally(resolveGone)
     }
     proc.on('exit', settle)
-    // The child says when its PTY last moved. At zero viewers it is the only
-    // sign that somebody is still working through this session. It also says
+    // The child says when its PTY last printed, which orders the full-pool
+    // picker. It also says
     // when its program starts and stops working, and stopping is what makes it
     // unread.
     proc.on('message', msg => {

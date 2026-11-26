@@ -5,18 +5,14 @@
 // session. The slug is lossy -- a path containing a dash is indistinguishable
 // from a separator -- so the real path comes from the session file itself,
 // whose first line is a header carrying both the cwd and the id verbatim.
-// A session STARTED with a fresh `--session-id` is filed flat in the store
-// root instead of a slug dir, so root-level .jsonl files are scanned too; the
-// header's cwd is what says where either kind belongs.
 //
 // One row per session, not per folder: a folder used for several concurrent
 // or historical conversations offers all of them, since a phone list can only
 // usefully be sorted one way -- by how recently each one was touched.
 // A session pi forked off another -- a subagent's run, or a /fork or /clone,
-// which write the same header -- is no row of the list; its writes still count
-// as work for the session that spawned it, which is what `lastWrite` below
-// knows to follow. An exact id still reaches a fork: `findPlace` answers it,
-// so a caller that knows the id needs no menu row.
+// which write the same header -- is no row of the list. An exact id still
+// reaches a fork: `findPlace` answers it, so a caller that knows the id needs
+// no menu row.
 import { createInterface } from 'node:readline'
 import { createReadStream } from 'node:fs'
 import { open, readdir, realpath, stat } from 'node:fs/promises'
@@ -278,10 +274,10 @@ const ranked = async sessionDir => {
     throw err
   }
 
-  // Slug folders per cwd, plus the store root itself: a session started with
-  // a fresh `--session-id` is filed flat there, not under any folder, and is
-  // as much a place as the rest. The root's own .jsonl files are read
-  // directly — they are files, not a folder to list;
+  // Slug folders per cwd, plus the store root itself: older stores may hold
+  // flat .jsonl files there, and the header's cwd is what says where each
+  // one belongs. The root's own .jsonl files are read directly — they are
+  // files, not a folder to list;
   const folders = entries.filter(entry => entry.isDirectory())
   const flat = entries.filter(entry => entry.isFile() && entry.name.endsWith('.jsonl'))
     .map(entry => statEntry(join(sessionDir, entry.name)))
@@ -349,55 +345,4 @@ export async function findPlace({ sessionDir = PI_SESSIONS, id, cwd }) {
     if (row?.id === id && (!cwd || row.cwd === cwd)) return labelled(row)
   }
   return null
-}
-
-/** Whether `candidate` is `root`, or was forked from something that was.
- *  Paths are resolved before they are compared: pi writes `parentSession` the
- *  way it spells the path, and an alias of one folder is that folder. A file
- *  gone mid-walk ends the chain -- nothing to prove either way, and not worth
- *  failing a listing over. */
-const descendedFrom = async (candidate, root) => {
-  try {
-    const wanted = await realpath(root)
-    // Fork chains are subagent-deep; anything longer is not one of ours.
-    for (let at = candidate, up = 0; at && up < 16; up++) {
-      if ((await realpath(at)) === wanted) return true
-      at = (await readHeader(at))?.parentSession
-    }
-  } catch (err) {
-    if (err.code !== 'ENOENT') throw err
-  }
-  return false
-}
-
-/**
- * When anything in this session's world was last written: its own transcript,
- * or any session forked from it. pi records a subagent's run as a session
- * file naming its parent, so a session that looks parked may be doing all its
- * work through subagents -- and ending it would orphan that work. Zero when
- * there is nothing to read, as for a program that keeps no store.
- *
- * Forks nest -- a subagent's subagent names the subagent's file -- so each
- * file is followed up its parent chain rather than assumed related, the
- * folder holding sessions this one has nothing to do with. A file that
- * cannot beat the newest related one already seen is no look at all.
- */
-export async function lastWrite(file) {
-  const dir = dirname(file)
-  let names
-  try {
-    names = await readdir(dir)
-  } catch (err) {
-    if (err.code === 'ENOENT') return 0
-    throw err
-  }
-  let last = 0
-  for (const name of names) {
-    if (!name.endsWith('.jsonl')) continue
-    const candidate = join(dir, name)
-    const at = (await stat(candidate)).mtimeMs
-    if (at <= last) continue
-    if (await descendedFrom(candidate, file)) last = at
-  }
-  return last
 }

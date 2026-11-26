@@ -11,7 +11,7 @@ import { readdirSync } from 'node:fs'
 import { mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readPlaces, shorten, lastWrite, subfolders, findPlace } from '../../server/places.js'
+import { readPlaces, shorten, subfolders, findPlace } from '../../server/places.js'
 
 /** A session file the way pi writes one: a header line, then the conversation. */
 const sessionFile = (cwd, id) => [
@@ -197,25 +197,6 @@ test('a session forked from another is not a place of its own', async () => {
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
-test('a fork still writing keeps its parent busy, however deep it runs', async () => {
-  const { root, sessionDir } = await store(async ({ root }) => { await mkdir(join(root, 'proj')) })
-  const project = join(root, 'proj')
-  const long = Date.now() - 600_000
-  try {
-    const parent = await withSession(sessionDir, project, { id: 'mine', at: long })
-    const fork = await withSession(sessionDir, project,
-      { id: 'sub', body: forkFile(project, 'sub', parent), at: long })
-    // Somebody else's session in the same folder being written right now is
-    // not this session's work.
-    await withSession(sessionDir, project, { id: 'other', name: 'other.jsonl' })
-    assert.ok(await lastWrite(parent) < Date.now() - 60_000, "somebody else's session writing is not this one's work")
-
-    // A subagent's subagent, two links up the chain from the parent, is.
-    await withSession(sessionDir, project, { id: 'deep', body: forkFile(project, 'deep', fork) })
-    assert.ok(await lastWrite(parent) > Date.now() - 60_000, "a subagent's subagent counts as its parent's work")
-  } finally { await rm(root, { recursive: true, force: true }) }
-})
-
 test('a wall of forks does not push the real sessions out of the window', async () => {
   // Subagent runs are written constantly and are not rows of the list, so on a
   // working machine they sit above everything worth finding. A limit that
@@ -259,8 +240,8 @@ test('paths are shortened for a phone-width row', () => {
 })
 
 test('a session pi filed flat in the store root is listed too, by its own cwd', async () => {
-  // A session started fresh with a minted --session-id lands at the root, not
-  // in a per-cwd folder; the header inside is what says where it belongs.
+  // Older stores hold flat .jsonl files at the root, outside any per-cwd
+  // folder; the header inside is what says where each one belongs.
   const { root, sessionDir } = await store(async ({ root }) => { await mkdir(join(root, 'side')) })
   const flat = join(sessionDir, '2026-06-01T00-00-00-000Z_flat.jsonl')
   await writeFile(flat, sessionFile(join(root, 'side'), 'flat'))

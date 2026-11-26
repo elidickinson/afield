@@ -1138,15 +1138,15 @@ async function showPoolFull(attempt, retry) {
         await retry()
       }
     })
-    // What the row's `at` says is when the transcript was touched; the picker
-    // is ordered by the last sign of work anywhere in the session.
+    // A row's `at` is when the transcript was touched; the picker is ordered
+    // by when the program last printed anything.
     places.append(sessionRow(sess, { onTap: tap, onEnd: tap, at: sess.active, markHere: false }))
   }
 
   if (!running.length) menuView = 'normal'
 }
 
-/** `3m`, `2h`, `5d`: file mtime is when the session was last active. */
+/** `3m`, `2h`, `5d` since a session was last active. */
 const ago = at => {
   if (!at) return ''
   const s = Math.max(0, (Date.now() - at) / 1000)

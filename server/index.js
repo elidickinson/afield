@@ -30,8 +30,8 @@ const RESIZE_COALESCE_MS = 100
 // Generous for a paste, far short of what it takes to matter. Without it a
 // viewer could hand the PTY a hundred megabytes in one frame.
 const MAX_FRAME = 1024 * 1024
-// How often the PTY's movement is told to the supervisor at most. Ending idle
-// sessions is what it is for, so a word a second is all that needs.
+// How often the PTY's output is told to the supervisor at most. It orders the
+// full-pool picker, so a word a second is all that needs.
 const ACTIVITY_MS = 1_000
 // How long the program has to have stopped working before the supervisor is
 // told. pi-subagents takes 300ms and more to start the turn that follows a
@@ -171,7 +171,6 @@ export function createTerminalServer({ socketPath, command, args = [], cwd = pro
 
     let announcedActivity = 0
     session.onData = data => {
-      // With no viewer attached, PTY output reports session activity.
       const now = Date.now()
       if (now - announcedActivity >= ACTIVITY_MS) {
         announcedActivity = now

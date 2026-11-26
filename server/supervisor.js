@@ -16,7 +16,7 @@ import { WebSocket, WebSocketServer } from 'ws'
 import { Auth, loginPage } from './auth.js'
 import { buildClient } from './client.js'
 import { isAddress, originAllowed } from './origin.js'
-import { PI_SESSIONS, placeNames, readPlaces, findPlace, canonical, subfolders, lastWrite } from './places.js'
+import { PI_SESSIONS, placeNames, readPlaces, findPlace, canonical, subfolders } from './places.js'
 import { BACKLOG_LIMIT, TOO_FAR_BEHIND } from './viewer.js'
 import { DEFAULT_SCROLLBACK } from './protocol.js'
 import { Registry } from './registry.js'
@@ -33,9 +33,8 @@ const CHILD_RETRY_MS = 75
 // registry decides the number, so nothing here repeats the default.
 const poolFull = cap => `${cap} sessions are running (the limit); end one first`
 
-/** The order a full pool is picked over: a session nobody is watching goes
- *  before one with viewers on it, and within each the quietest goes first. */
-const pickOrder = (a, b) => (a.viewers ? 1 : 0) - (b.viewers ? 1 : 0) || a.active - b.active
+/** The order a full pool is picked over: the longest since any output goes first. */
+const pickOrder = (a, b) => a.active - b.active
 
 const connectChild = (socketPath, readyMs) => new Promise((resolveConn, rejectConn) => {
   const deadline = Date.now() + readyMs
@@ -68,18 +67,17 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, session
   // session is shared right now, not just alive.
   const watching = processId => [...wss.clients].filter(c => c.readyState === c.OPEN && c.processId === processId).length
 
-  /** Every running terminal, as rows of the list. `active` is only needed
-   *  for the full-pool picker, where it marks the last sign of work. */
-  const runningRows = async (withActive = false) => Promise.all(registry.running().map(async child => {
+  /** Every running terminal, as rows of the list. */
+  const runningRows = () => registry.running().map(child => {
     const current = registry.current(child)
-    const written = async () => Math.max(child.lastOutputAt ?? 0, current.file ? await lastWrite(current.file) : 0)
     return {
       id: current.id,
       cwd: current.cwd,
       file: current.file,
       ...placeNames(current.cwd),
       at: current.at ?? child.joinedAt,
-      ...(withActive ? { active: await written() || child.joinedAt } : {}),
+      // When its program last printed anything, which the full-pool picker orders by.
+      active: child.lastOutputAt,
       // As the child reports it (server/index.js): a program that says nothing never works.
       working: child.working,
       // Unread when nobody is watching and it stopped working after the last viewer left or spawn.
@@ -91,7 +89,7 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, session
       processId: child.processId,
       startedAt: child.startedAt,
     }
-  }))
+  })
 
   // The query is ignored: `?b=<id>` is only there to give the client a URL iOS
   // has no cached copy of, and what it gets back is whatever is current. It must
@@ -176,15 +174,14 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, session
       // no menu row, and the join below serves whatever findPlace returns.
       const named = query.get('id')
       // Past the cap, the picker asks which running session to end: the rows
-      // it shows are the same ones, first the ones a viewer would give up
-      // least -- nothing watching it, nothing it has written lately.
+      // it shows are the same ones, quietest first.
       if (query.get('running') === '1') {
-        const rows = (await runningRows(true)).map(s => ({ ...s, running: true, viewers: watching(s.processId) }))
+        const rows = runningRows().map(s => ({ ...s, running: true, viewers: watching(s.processId) }))
         const sessions = rows.sort(pickOrder)
         return void sendJson(res, { sessions, more: false, offset: 0, here: defaultDir })
       }
       // What the running terminals have open, as rows of the same list.
-      const live = await runningRows()
+      const live = runningRows()
       // A row answered by id is the live one when its terminal is up -- a
       // running terminal answers from the registry before the store is read
       // at all -- so running and viewer counts read like any row of the list.
@@ -343,7 +340,7 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, session
       else {
         const place = await findPlace({ sessionDir: store, id, cwd: cwd || undefined })
         if (!id || !place) { ws.close(4004, 'no such conversation'); return }
-        child = await registry.ensure(id, place.cwd)
+        child = await registry.ensure(id, place.cwd, { resume: true })
         if (!child) { ws.close(4006, poolFull(registry.cap)); return }
       }
       if (closed) return
