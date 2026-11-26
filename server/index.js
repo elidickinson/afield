@@ -33,6 +33,9 @@ const MAX_FRAME = 1024 * 1024
 // How often the PTY's output is told to the supervisor at most. It orders the
 // full-pool picker, so a word a second is all that needs.
 const ACTIVITY_MS = 1_000
+// How often the PTY's foreground program is sampled for shell labels. Sent over
+// IPC only when it changes.
+const FOREGROUND_MS = 500
 // How long the program has to have stopped working before the supervisor is
 // told. pi-subagents takes 300ms and more to start the turn that follows a
 // finished subagent, and pi says done and working a few ms apart around a
@@ -106,6 +109,14 @@ export function createTerminalServer({ socketPath, command, args = [], cwd = pro
   // The program, its screen, and the folder it is in. Set once, when listening
   // starts, and never replaced.
   let active = null
+  let foreground = null
+  let foregroundTimer = null
+  const checkForeground = () => {
+    const name = active?.session.foreground()
+    if (!name || name === foreground) return
+    foreground = name
+    tell({ afield: 'foreground', name })
+  }
 
   // Non-null while a snapshot is being taken. The mirror stops consuming for
   // that moment so the screen it serializes is exactly the screen these bytes
@@ -122,6 +133,7 @@ export function createTerminalServer({ socketPath, command, args = [], cwd = pro
   const processFrame = state => JSON.stringify({
     ...state,
     processId: process.env.AFIELD_PROCESS_ID,
+    startedAt: Number(process.env.AFIELD_STARTED_AT) || undefined,
     ...placeNames(state.cwd),
   })
 
@@ -187,12 +199,17 @@ export function createTerminalServer({ socketPath, command, args = [], cwd = pro
     }
 
     session.onExit = status => {
+      clearInterval(foregroundTimer)
       unit.stopIdentity?.()
       for (const viewer of viewers) viewer.close(1000, 'session ended')
       onExit?.(status)
     }
 
     active = unit
+    if (process.connected) {
+      foregroundTimer = setInterval(checkForeground, FOREGROUND_MS)
+      foregroundTimer.unref()
+    }
   }
 
   /**
@@ -342,6 +359,7 @@ export function createTerminalServer({ socketPath, command, args = [], cwd = pro
       clearInterval(ping)
       clearTimeout(fitTimer)
       clearTimeout(stopTimer)
+      clearInterval(foregroundTimer)
       active?.stopIdentity?.()
       active?.session.kill()
       // Terminated, not closed: a close frame waits for one back, and a phone

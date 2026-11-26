@@ -117,9 +117,10 @@ export class Registry {
     const [command, ...runtimeArgs] = kind === 'pi'
       ? [this.#pi.command, ...this.#pi.args, '-e', SESSION_EXTENSION, ...(resume ? ['--session-id', sessionId] : [])]
       : [this.#shell, '-l']
+    const startedAt = Date.now()
     let proc
     try {
-      proc = fork(this.#sessionMain, [socketPath, cwd, String(this.#scrollback), command, ...runtimeArgs], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: { ...process.env, AFIELD_IDENTITY: identityPath, AFIELD_PROCESS_ID: processId } })
+      proc = fork(this.#sessionMain, [socketPath, cwd, String(this.#scrollback), command, ...runtimeArgs], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: { ...process.env, AFIELD_IDENTITY: identityPath, AFIELD_PROCESS_ID: processId, AFIELD_STARTED_AT: String(startedAt) } })
     } catch (err) {
       // spawn() itself failed -- no process, no exit to clean up after -- and
       // the identity file written above would be the one thing left claiming
@@ -129,7 +130,7 @@ export class Registry {
       throw err
     }
     const joinedAt = Date.now()
-    const child = { processId, sessionId, kind, proc, socketPath, identityPath, joinedAt, startedAt: joinedAt, seenAt: joinedAt, lastOutputAt: joinedAt, working: false, stoppedAt: 0, sockets: [] }
+    const child = { processId, sessionId, kind, proc, socketPath, identityPath, joinedAt, startedAt, seenAt: joinedAt, lastOutputAt: joinedAt, working: false, stoppedAt: 0, foreground: null, sockets: [] }
     this.#children.set(processId, child)
     let settled = false
     let resolveGone
@@ -155,6 +156,7 @@ export class Registry {
     // unread.
     proc.on('message', msg => {
       if (msg.afield === 'activity') child.lastOutputAt = msg.at
+      if (msg.afield === 'foreground') child.foreground = msg.name
       if (msg.afield === 'working') {
         child.working = msg.working
         if (!msg.working) child.stoppedAt = msg.stoppedAt

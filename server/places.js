@@ -299,7 +299,7 @@ const liveRow = async ({ file, ...running }) => {
     if (err.code !== 'ENOENT') throw err
   }
   if (!info) return running
-  return { ...running, at: info.mtimeMs, label: await readLabel(file, info.size) || running.label }
+  return { ...running, at: Math.max(info.mtimeMs, running.at), label: await readLabel(file, info.size) || running.label }
 }
 
 /**

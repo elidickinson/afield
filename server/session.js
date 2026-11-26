@@ -4,6 +4,7 @@
 // does not notice. Nothing here may drop a byte for a viewer that is still
 // attached — that is the whole reason this exists rather than dtach, which
 // abandons the unwritten tail of a read when a client socket fills.
+import { basename } from 'node:path'
 import { spawn } from '@lydell/node-pty'
 
 // pi renders relatively and re-renders its whole transcript on SIGWINCH, so a
@@ -101,4 +102,11 @@ export class Session {
   // node-pty defaults to SIGHUP, which pi handles but which is a surprising
   // thing for Ctrl-C on the server to turn into. Say what we mean.
   kill() { this.pty.kill('SIGTERM') }
+
+  /** The foreground program on this PTY, or null once gone or unreadable. */
+  foreground() {
+    const name = this.exited ? null : this.pty.process
+    // A login shell's name is prefixed with '-'.
+    return name ? basename(name).replace(/^-/, '') : null
+  }
 }

@@ -72,12 +72,12 @@ const state = {
 let currentPlace = null
 let pendingPlace = null
 let selectionVersion = 0
+let starting = null
 let armedEndId = null
 let endArmTimer = null
 const endingIds = new Set()
 let placesRequest = 0
-let poolPickerRequest = 0
-// The picker whose refused action an End may still retry. Cleared once taken, or when the menu is left by hand.
+// The full-pool picker being loaded or shown. Cleared once taken, or when the menu is left by hand.
 let retryPicker = null
 let tabsRequest = 0
 let tabsEnabled = false
@@ -123,6 +123,8 @@ const fetchPlaces = (window = {}) => {
   if (window.running) query.set('running', '1')
   return fetch(`/places${query.size ? `?${query}` : ''}`).then(r => r.json())
 }
+const tabOrder = (a, b) => a.startedAt - b.startedAt || a.processId.localeCompare(b.processId)
+
 async function refreshTabs() {
   const request = ++tabsRequest
   const response = await fetchPlaces({ running: true }).then(r => r, err => {
@@ -133,7 +135,7 @@ async function refreshTabs() {
   const { sessions } = response
   if (!sessions) throw new Error('places response has no sessions')
   if (request !== tabsRequest) return
-  const ordered = [...sessions].sort((a, b) => a.startedAt - b.startedAt)
+  const ordered = [...sessions].sort(tabOrder)
   const totals = new Map()
   for (const sess of ordered) totals.set(sess.label, (totals.get(sess.label) ?? 0) + 1)
   const seen = new Map()
@@ -284,28 +286,37 @@ const conn = new TtydConnection({
     }
     // 1001 is the server saying the session itself ended, not a dropped
     // phone. Retrying would spawn a fresh process from the transcript, so the
-    // loop stops and the menu lists what is left instead. A refusal with
+    // loop stops and we look for another running tab instead. A refusal with
     // nothing pending is the same news arriving late — the terminal this
     // viewer was on went away while its socket was down — and gets the same
     // bookkeeping, or the header would keep naming somewhere nothing is.
-    if (status !== 'connected' && (code === SESSION_ENDED || REFUSED(code))) {
-      const endedByThisViewer = endingIds.has(currentPlace?.processId)
-      if (currentPlace) {
-        const conversation = { id: currentPlace.id, cwd: currentPlace.cwd }
-        writePlace('afield-place', conversation)
-      }
-      if (endedByThisViewer) clearMenuNotice()
-      else showMenuNotice(reason || 'terminal ended')
-      stopDisconnected()
-      currentPlace = null
-      document.title = 'afield'
-      openMenu({ preserveNotice: !endedByThisViewer })
-      if (tabsEnabled) refreshTabs()
-      return
+    if (status === 'disconnected' && (code === SESSION_ENDED || REFUSED(code))) {
+      return finishEnded(endingIds.has(currentPlace?.processId) ? '' : reason || 'terminal ended')
     }
     showConnection(status)
   },
 })
+
+function finishEnded(notice) {
+  const ended = currentPlace
+  if (ended) writePlace('afield-place', { id: ended.id, cwd: ended.cwd })
+  if (notice) showMenuNotice(notice)
+  else clearMenuNotice()
+  stopDisconnected()
+  currentPlace = null
+  placeNow.textContent = ''
+  document.title = 'afield'
+  stopReading()
+  term.write(CURSOR_HOME + ERASE_SCREEN + ERASE_SAVED)
+  menu.classList.add('first-visit')
+  // Leave a full-pool picker and its retry intact; an explicit Start also
+  // owns the next selection, even if it ends up failing.
+  if (!retryPicker) {
+    openMenu({ preserveNotice: Boolean(notice) })
+    if (ended && starting !== selectionVersion) switchAfterEnd(ended)
+  }
+  if (tabsEnabled) refreshTabs()
+}
 
 /** The menu is hidden by default, so connection state has to live outside it. */
 function showConnection(status) {
@@ -905,7 +916,7 @@ function hideMenu() {
 }
 
 function openMenu({ preserveNotice = false } = {}) {
-  poolPickerRequest++
+  retryPicker = null
   menuView = 'normal'
   dismissKeyboard()
   // The pad would cover the sheet the same way the keyboard does.
@@ -1093,8 +1104,12 @@ async function endSession(sess) {
     // it" if someone else gets the session killed for real a moment later.
     endingIds.delete(sess.processId)
     updateEndControl(sess.processId)
-    refreshPlaces({ preserveNotice: !gone }).catch(() => {})
-    if (tabsEnabled) refreshTabs()
+    // A refused join has already dropped the socket that could report this End.
+    if (gone && !conn.started && currentPlace?.processId === sess.processId) finishEnded('')
+    else {
+      refreshPlaces({ preserveNotice: !gone }).catch(() => {})
+      if (tabsEnabled) refreshTabs()
+    }
   }
   return gone
 }
@@ -1106,44 +1121,51 @@ async function endSession(sess) {
  * control on a list row. Cancel goes back to the ordinary menu.
  */
 async function showPoolFull(attempt, retry) {
-  const request = ++poolPickerRequest
+  const picker = {}
+  retryPicker = picker
   let running
   try {
     running = (await fetchPlaces({ running: true })).sessions
   } catch (error) {
-    if (request !== poolPickerRequest) return
+    if (retryPicker !== picker) return
     openMenu({ preserveNotice: true })
     showMenuNotice(error.message)
     return
   }
-  if (request !== poolPickerRequest) return
+  if (retryPicker !== picker) return
   clearEndArm()
   openMenu({ preserveNotice: true })
   // The ordinary list must not draw over the picker while the menu is open.
   menuView = 'pick'
   places.textContent = ''
-  const picker = {}
   retryPicker = picker
   places.append(
-    backButton('‹ Cancel', () => { retryPicker = null; openMenu() }),
+    backButton('‹ Cancel', () => openMenu()),
     el('div', 'place-heading pool', running.length
       ? `Limit reached (${running.length} running). End one and ${attempt}.`
       : 'Limit reached. Nothing is running to end.'),
   )
 
   for (const sess of running) {
-    const tap = () => confirmEnd(sess, async () => {
-      if (await endSession(sess) && retryPicker === picker) {
-        retryPicker = null
-        await retry()
-      }
-    })
+    const tap = () => {
+      if (retryPicker !== picker) return
+      confirmEnd(sess, async () => {
+        if (await endSession(sess) && retryPicker === picker) {
+          places.replaceChildren()
+          openMenu()
+          await retry()
+        }
+      })
+    }
     // A row's `at` is when the transcript was touched; the picker is ordered
     // by when the program last printed anything.
     places.append(sessionRow(sess, { onTap: tap, onEnd: tap, at: sess.active, markHere: false }))
   }
 
-  if (!running.length) menuView = 'normal'
+  if (!running.length) {
+    retryPicker = null
+    menuView = 'normal'
+  }
 }
 
 /** `3m`, `2h`, `5d` since a session was last active. */
@@ -1216,23 +1238,30 @@ async function walkSession(cwd, kind) {
 
 /** Ask the server to begin a fresh session of `kind` in `dir`, then join it. */
 async function startSession(dir, kind) {
-  // A choice from the moment it is made: a startup lookup still in flight
-  // must not dial the remembered place over it, even if /start fails.
-  selectionVersion++
-  const res = await fetch('/start', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ cwd: dir, kind }),
-  })
-  if (res.status === 409) return showPoolFull(`your new ${kind === 'pi' ? 'pi session' : 'terminal'} in ${basename(dir)} starts`, () => startSession(dir, kind))
-  if (!res.ok) return showMenuNotice(await res.text().catch(() => 'could not start a session'))
-  const { id, cwd, processId } = await res.json()
-  // Name and path come from the PROCESS frame that follows, which is the one
-  // formatting of a folder the header and the menu agree on.
-  joinSession({ id, cwd, processId })
-  // The list is stale the moment this worked: a row now exists for a session
-  // with no transcript.
-  refreshPlaces().catch(() => {})
+  // A choice from the tap, not from the answer: automatic selection must
+  // not dial over a Start that is still waiting for the server.
+  const version = ++selectionVersion
+  retryPicker = null
+  starting = version
+  try {
+    const res = await fetch('/start', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cwd: dir, kind }),
+    })
+    if (version !== selectionVersion) return
+    if (res.status === 409) return showPoolFull(`your new ${kind === 'pi' ? 'pi session' : 'terminal'} in ${basename(dir)} starts`, () => startSession(dir, kind))
+    if (!res.ok) throw new Error(await res.text())
+    const { id, cwd, processId } = await res.json()
+    if (version !== selectionVersion) return
+    // Name and path come from the PROCESS frame that follows.
+    joinSession({ id, cwd, processId })
+    refreshPlaces().catch(() => {})
+  } catch (error) {
+    if (version === selectionVersion) showMenuNotice(error.message || 'could not start a session')
+  } finally {
+    if (starting === version) starting = null
+  }
 }
 
 function dialPlace(sess) {
@@ -1246,9 +1275,18 @@ function dialPlace(sess) {
   }
 }
 
+async function switchAfterEnd(ended) {
+  const version = selectionVersion
+  const data = await fetchPlaces({ running: true }).catch(() => null)
+  if (!data?.sessions || version !== selectionVersion || retryPicker) return
+  const remaining = data.sessions.filter(sess => sess.processId !== ended.processId)
+    .sort(tabOrder)
+  const next = remaining.find(sess => tabOrder(sess, ended) > 0) ?? remaining[0]
+  if (next) joinSession(next)
+}
+
 /** Point the connection at another session's socket and reconnect to it. */
 function joinSession(sess) {
-  poolPickerRequest++
   selectionVersion++
   clearEndArm()
   clearMenuNotice()

@@ -479,7 +479,28 @@ test('/start runs a login shell when asked, and only a kind this server offers',
   assert.deepEqual(listed.kinds, ['pi', 'shell'])
   const row = listed.sessions.find(s => s.processId === processId)
   assert.equal(row.kind, 'shell')
-  assert.equal(row.label, 'fake-shell.sh · listed')
+  assert.match(row.label, /^(fake-shell\.sh|sleep) · listed$/)
+})
+
+test('a shell session is labeled by its foreground program when one is running', async t => {
+  const store = await storeFor(t, [{ name: 'listed', id: 'a' }])
+  const { supervisor, base, places, postStart } = await start(t, { sessionDir: store.sessionDir, shell: fakeShell })
+  const ok = await postStart({ cwd: store.at('listed'), kind: 'shell' })
+  assert.equal(ok.status, 200)
+  const { id, processId } = await ok.json()
+  const viewer = join(t, base, id, { processId })
+  await viewer.opened
+  await until(() => viewer.output.includes('fake-shell ready'), 'the shell having run')
+
+  // fake-shell.sh execs sleep, so the worker's foreground poll reports `sleep`.
+  await until(async () => (await places('?running=1')).sessions[0]?.label === 'sleep · listed',
+    'the foreground program to replace the shell name')
+  const listed = await places()
+  assert.equal(listed.sessions.find(s => s.processId === processId).label, 'sleep · listed')
+
+  // Switching back to another foreground program updates the label too.
+  supervisor.registry.child(processId).proc.emit('message', { afield: 'foreground', name: 'zsh' })
+  assert.equal((await places('?running=1')).sessions[0].label, 'zsh · listed')
 })
 
 test('a server with no pi lists no conversations and starts only terminals', async t => {

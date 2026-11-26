@@ -111,6 +111,26 @@ test('ending another session from the menu takes its tab away', async ({ page })
   await expect(page.locator('#tabs .tab')).toHaveCount(1)
 })
 
+test('ending a freshly started tab switches to its successor, not the oldest tab', async ({ page }) => {
+  await ready(page)
+  await openMenu(page)
+  await rows(page).filter({ hasText: '+ New pi session' }).tap()
+  await rows(page).filter({ hasText: 'alpha' }).tap()
+  await expect(page.locator('#screen')).toContainText('alpha')
+  const active = await storedPlace(page, 'afield-place')
+  // Start a third terminal, then end the middle one without opening the menu
+  // again: only the PROCESS frame can have supplied its ordering key.
+  const successor = await page.evaluate(async cwd => {
+    const res = await fetch('/start', { method: 'POST', body: JSON.stringify({ cwd }) })
+    if (!res.ok) throw new Error(`/start answered ${res.status}`)
+    return (await res.json()).processId
+  }, process.cwd())
+  await page.evaluate(processId => fetch(`/terminal?process=${processId}`, { method: 'DELETE' }), active.processId)
+  await expect.poll(() => storedPlace(page, 'afield-place')).toMatchObject({ processId: successor })
+  await expect(page.locator('#screen')).toContainText(HERE)
+  await expect(page.locator('#menu')).toBeHidden()
+})
+
 test("the tab bar's right arrow shows while tabs overflow and scrolls them into view", async ({ page }) => {
   // Narrow enough that six unmarked tabs overflow.
   await page.setViewportSize({ width: 300, height: 812 })
@@ -222,6 +242,64 @@ test('ending the watched session during a refused start still opens the one aske
   await expect(page.locator('#place-now')).toHaveText(alpha.cwd)
 })
 
+test('a consumed pool picker cannot end another session during its retry', async ({ page }) => {
+  await ready(page)
+  const watched = (await places(page)).find(sess => sess.running)
+  const endable = await fillPool(page, watched.cwd)
+  await openMenu(page)
+  await rows(page).filter({ hasText: '+ New pi session' }).tap()
+  await rows(page).filter({ hasText: 'alpha' }).tap()
+  await expect(rows(page).filter({ hasText: 'Cancel' })).toBeVisible()
+  const staleEnd = await page.locator(`.place-end[data-process-id="${watched.processId}"]`).elementHandle()
+  let release, intercept
+  const gate = new Promise(resolve => { release = resolve })
+  const pending = new Promise(resolve => { intercept = resolve })
+  await page.route('**/start', async route => {
+    intercept()
+    await gate
+    await route.fulfill({ status: 500, body: 'retry failed' })
+  })
+  const deletions = []
+  page.on('request', req => { if (req.method() === 'DELETE') deletions.push(req.url()) })
+  await doubleTap(page.locator(`.place-end[data-process-id="${endable}"]`))
+  await pending
+  await expect(rows(page).filter({ hasText: 'Cancel' })).toHaveCount(0)
+  await expect(rows(page).filter({ hasText: '+ New pi session' })).toBeVisible()
+  await staleEnd.evaluate(button => { button.click(); button.click() })
+  release()
+  await expect(page.locator('#menu-notice')).toHaveText('retry failed')
+  await page.waitForLoadState('networkidle')
+  expect(deletions).toHaveLength(1)
+  expect((await places(page)).some(sess => sess.processId === watched.processId)).toBe(true)
+})
+
+test('a late pool lookup cannot restore the picker for an older Start', async ({ page }) => {
+  await ready(page)
+  let release, intercept
+  const gate = new Promise(resolve => { release = resolve })
+  const pending = new Promise(resolve => { intercept = resolve })
+  await page.route('**/places?running=1', async route => {
+    intercept()
+    await gate
+    await route.continue()
+  })
+  await page.route('**/start', route => route.request().postDataJSON().cwd.endsWith('/alpha')
+    ? route.fulfill({ status: 409 })
+    : route.fulfill({ status: 500, body: 'newer start failed' }))
+  await openMenu(page)
+  await rows(page).filter({ hasText: '+ New pi session' }).tap()
+  await rows(page).filter({ hasText: 'alpha' }).tap()
+  await pending
+  await rows(page).filter({ hasText: 'this folder' }).tap()
+  await expect(page.locator('#menu-notice')).toHaveText('newer start failed')
+  const response = page.waitForResponse('**/places?running=1')
+  release()
+  await (await response).finished()
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await expect(rows(page).filter({ hasText: 'Cancel' })).toHaveCount(0)
+  await expect(page.locator('#menu-notice')).toHaveText('newer start failed')
+})
+
 test('cancelling during an in-flight end drops the refused start', async ({ page }) => {
   await ready(page)
   await expect(page.locator('#screen')).toContainText('beta')
@@ -252,6 +330,74 @@ test('cancelling during an in-flight end drops the refused start', async ({ page
   await page.waitForLoadState('networkidle')
   await expect(page.locator('#place-now')).not.toHaveText(alpha.cwd)
 })
+
+test('cancelling during an in-flight end drops the refused join and clears the old tab', async ({ page }) => {
+  await ready(page)
+  const { processId, cwd } = (await places(page)).find(sess => sess.running)
+  await fillPool(page, cwd)
+  await openMenu(page)
+  await rows(page).filter({ hasText: 'alpha' }).tap()
+  const end = page.locator(`.place-end[data-process-id="${processId}"]`)
+  await expect(page.locator('#places .place-heading')).toContainText('Limit reached')
+  expect(await page.evaluate(() => window.afield.conn.started)).toBe(false)
+  await expect(page.locator('#screen')).toContainText('beta')
+
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  await page.route('**/terminal?process=*', async route => {
+    await gate
+    await route.continue()
+  })
+  await doubleTap(end)
+  await rows(page).filter({ hasText: 'Cancel' }).tap()
+  release()
+  await expect.poll(async () => (await storedPlace(page, 'afield-place')).processId).not.toBe(processId)
+  await expect(page.locator('#menu')).toBeHidden()
+  // The automatically selected survivor is in beta, not the refused alpha.
+  await expect(page.locator('#place-now')).toHaveText(cwd)
+  expect((await places(page)).some(sess => sess.processId === processId)).toBe(false)
+})
+
+for (const succeeds of [true, false]) {
+  test(`ending the active tab does not auto-switch during an explicit Start that ${succeeds ? 'succeeds' : 'fails'}`, async ({ page }) => {
+    await ready(page)
+    const { processId } = await storedPlace(page, 'afield-place')
+    await openMenu(page)
+    await rows(page).filter({ hasText: 'alpha' }).tap()
+    await expect(page.locator('#screen')).toContainText('alpha')
+    const active = await storedPlace(page, 'afield-place')
+    let release, intercept
+    const gate = new Promise(resolve => { release = resolve })
+    const pending = new Promise(resolve => { intercept = resolve })
+    await page.route('**/start', async route => {
+      intercept()
+      await gate
+      if (succeeds) await route.continue()
+      else await route.fulfill({ status: 500, body: 'could not start here' })
+    })
+    const dials = []
+    page.on('websocket', ws => dials.push(new URL(ws.url()).searchParams.get('process')))
+    await openMenu(page)
+    await rows(page).filter({ hasText: '+ New pi session' }).tap()
+    await rows(page).filter({ hasText: 'this folder' }).tap()
+    await pending
+    await page.evaluate(id => fetch(`/terminal?process=${id}`, { method: 'DELETE' }), active.processId)
+    await expect(page.getByText('Choose a session')).toBeVisible()
+    await expect(rows(page).filter({ hasText: 'beta' })).toHaveClass(/running/)
+    expect(await page.evaluate(() => window.afield.conn.started)).toBe(false)
+    release()
+    if (succeeds) {
+      await expect(page.locator('#menu')).toBeHidden()
+      await expect(page.locator('#screen')).toContainText(HERE)
+    } else {
+      await expect(page.locator('#menu-notice')).toHaveText('could not start here')
+      await expect(page.getByText('Choose a session')).toBeVisible()
+    }
+    await page.waitForLoadState('networkidle')
+    expect(dials).not.toContain(processId)
+    expect(dials).toHaveLength(succeeds ? 1 : 0)
+  })
+}
 
 test('a rejected selection keeps the last admitted terminal', async ({ page, store }) => {
   await ready(page)
@@ -587,7 +733,7 @@ test('an End the server refuses says so in the menu', async ({ page }) => {
   await expect(page.locator('#menu-notice')).toHaveText('End failed (500)')
 })
 
-test('ending a running session from its row stops it and leaves the menu', async ({ page }) => {
+test('ending the last running session leaves a non-dismissable picker', async ({ page }) => {
   await ready(page)
   await openMenu(page)
 
@@ -609,10 +755,15 @@ test('ending a running session from its row stops it and leaves the menu', async
   await expect.poll(() => page.title()).toBe('afield')
   await expect.poll(() => isRunning(page, endedId), { timeout: 8_000 }).toBe(false)
   await expect.poll(() => page.evaluate(() => window.afield.conn.started)).toBe(false)
-  await expect(page.locator('#menu-state')).toContainText('disconnected')
+  await expect(page.getByText('Choose a session')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Done' })).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Reconnect' })).toBeHidden()
+  await expect(page.locator('#screen')).not.toContainText('fake-pi ready')
   await expect(page.locator('#menu-notice')).toBeHidden()
   await expect(row).not.toHaveClass(/running/)
   await expect(end).toHaveCount(0)
+  await page.mouse.click(5, 5)
+  await expect(page.locator('#menu')).toBeVisible()
 
   // Keep checking for three seconds so a delayed retry cannot pass as a clean
   // end merely because the first post-close snapshot was too early.
@@ -632,7 +783,8 @@ test('a new terminal runs the shell in the folder chosen', async ({ page }) => {
   await expect(page.locator('#screen')).toContainText('fake-shell ready')
   // Its row says it is a terminal, beside the pi in the same folder.
   await openMenu(page)
-  await expect(rows(page).filter({ hasText: `fake-shell.sh · ${HERE}` })).toBeVisible()
+  const escapedHere = HERE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  await expect(page.locator('#places .place-name').filter({ hasText: new RegExp(`^(?:fake-shell\\.sh|sleep) · ${escapedHere}$`) })).toBeVisible()
 })
 
 test('a terminal refused for a full pool starts once one ends', async ({ page }) => {

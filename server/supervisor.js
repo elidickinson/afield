@@ -75,7 +75,8 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, session
       cwd: current.cwd,
       file: current.file,
       ...placeNames(current.cwd),
-      at: current.at ?? child.joinedAt,
+      // Opening a terminal counts as touching it, so the menu lists it as recent.
+      at: Math.max(current.at, child.joinedAt),
       // When its program last printed anything, which the full-pool picker orders by.
       active: child.lastOutputAt,
       // As the child reports it (server/index.js): a program that says nothing never works.
@@ -83,8 +84,9 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, session
       // Unread when nobody is watching and it stopped working after the last viewer left or spawn.
       // The registry's list, not open sockets: it drops a viewer in the same step seenAt is stamped.
       unread: !child.working && child.sockets.length === 0 && child.stoppedAt > child.seenAt,
-      // A shell in the same folder as a pi needs telling apart from it.
-      label: child.kind === 'shell' ? `${basename(shell)} · ${basename(current.cwd)}` : basename(current.cwd),
+      // A shell in the same folder as a pi needs telling apart from it; name
+      // whatever program currently holds its foreground rather than always naming the shell.
+      label: child.kind === 'shell' ? `${child.foreground || basename(shell)} · ${basename(current.cwd)}` : basename(current.cwd),
       kind: child.kind,
       processId: child.processId,
       startedAt: child.startedAt,
