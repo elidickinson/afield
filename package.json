@@ -1,7 +1,7 @@
 {
   "name": "afield",
   "version": "0.1.0",
-  "description": "TUI-friendly mobile web terminal",
+  "description": "Access full TUI apps like Pi from your phone or browser",
   "bin": {
     "afield": "afield"
   },

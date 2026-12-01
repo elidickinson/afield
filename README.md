@@ -1,8 +1,9 @@
 # afield
 
-Use the [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) coding agent from your phone or another computer. You run a small server and `afield` streams the **real terminal** to other devices. Your custom pi extensions, commands, etc. should all work.
+**The full [pi coding agent](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) in a phone or browser.**
 
-- You get the full TUI app in the browser, not a new HTML/CSS interface to pi.
+- `afield` runs a small server that streams the terminal.
+- Full pi TUI, not a limited HTML/CSS interface. Custom extensions, commands, etc. should all work.
 - Multiplayer: several devices can watch and type into a pi session at the same time.
 - Connect from a browser/PWA or run `afield attach` on your computer to access the pi session in the terminal.
 - Sessions can keep running while you're not connected, as long as the server stays up.
