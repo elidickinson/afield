@@ -1,17 +1,18 @@
 // Sign-in, for every connection unless `serve --no-sign-in`.
 //
-// There is one key per user, kept in the config folder, so `serve` and the CLI
-// commands both read it. It is made the first time it is needed, unless you
-// picked one with `afield set-key`. A browser signs in once, by typing the
-// key `serve` prints into the sign-in page or opening the /login?key=… link in
-// its QR code, and keeps a cookie made from it. A restart changes nothing; deleting the file or
-// setting a new key signs every device out.
+// There is one server key per user, kept in the config folder, so `serve` and
+// the CLI commands both read it. It is made the first time it is needed and
+// never printed. A browser signs in once with a pairing key that `serve`
+// prints, typed or opened from the link in its QR code, and is handed the
+// server key itself as its cookie: the key does nothing else, so a cookie
+// made from it would be worth exactly as much. A restart changes nothing;
+// `afield reset-key` makes a new server key, which signs every device out.
 //
 // It has to be a cookie. Basic auth cannot work here whatever the server does:
 // Safari puts no Authorization header on a WebSocket handshake and the page has
 // no way to add one, so the terminal would never connect. A cookie is the one
 // credential a browser carries onto a handshake.
-import { createHash, randomInt, scryptSync, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -20,24 +21,23 @@ const COOKIE = 'afield'
 // The longest a browser keeps a cookie (Chrome's cap).
 const MAX_AGE = 60 * 60 * 24 * 400
 
-// A made key is short enough to type on a phone, with no 0/o or 1/l/i to mix
-// up: 12 of these 30 characters is 59 bits, far past guessing over the network.
+// Short enough to type on a phone, with no 0/o or 1/l/i to mix up, in groups
+// of four as printed. A pairing key's 10 of these 30 characters is 49 bits,
+// far past guessing over the network.
 const ALPHABET = '23456789abcdefghjkmnpqrstvwxyz'
-const KEY_LENGTH = 12
+const typeable = length => Array.from({ length }, () => ALPHABET[randomInt(ALPHABET.length)])
+  .join('').match(/.{1,4}/g).join('-')
 
 const digest = value => createHash('sha256').update(value).digest()
 // Capitals, spaces and dashes don't count, so a key can be typed as printed
 // on a phone keyboard.
 const normalize = value => value.toLowerCase().replace(/[\s-]/g, '')
-// What a browser keeps. Not the key itself, which may be a password used
-// elsewhere and may hold characters a cookie cannot; slow to work back from.
-const token = key => scryptSync(normalize(key), 'afield', 32).toString('base64url')
 
 // Read on each call rather than once at import, so tests can point it elsewhere.
 export const keyPath = () =>
   join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'afield', 'key')
 
-/** This user's key, or undefined before any `serve` has needed one. */
+/** This user's server key, or undefined before any `serve` has needed one. */
 export function readKey() {
   try {
     return readFileSync(keyPath(), 'utf8').trim()
@@ -47,46 +47,38 @@ export function readKey() {
   }
 }
 
-/** The key, made on first use and readable only by this user. */
-export function ensureKey() {
-  const existing = readKey()
-  if (existing !== undefined) {
-    // Otherwise anything that is all spaces and dashes would sign in.
-    if (!normalize(existing)) throw new Error(`${keyPath()} has no key in it; delete it or run: afield set-key`)
-    return existing
-  }
-  // In groups of four, as it is printed: easier to read off and type.
-  const key = Array.from({ length: KEY_LENGTH }, () => ALPHABET[randomInt(ALPHABET.length)])
-    .join('').match(/.{4}/g).join('-')
+const writeKey = flag => {
+  const key = randomBytes(32).toString('base64url')
   mkdirSync(dirname(keyPath()), { recursive: true, mode: 0o700 })
-  writeFileSync(keyPath(), `${key}\n`, { mode: 0o600, flag: 'wx' })
+  writeFileSync(keyPath(), `${key}\n`, { mode: 0o600, flag })
   return key
 }
 
-/** Saves a key picked with `afield set-key`, readable only by this user.
- *  False, and nothing saved, when it has nothing in it but spaces and dashes. */
-export function saveKey(key) {
-  if (!normalize(key)) return false
-  mkdirSync(dirname(keyPath()), { recursive: true, mode: 0o700 })
-  writeFileSync(keyPath(), `${key}\n`, { mode: 0o600 })
-  return true
+/** The server key, made on first use and readable only by this user. */
+export function ensureKey() {
+  const existing = readKey()
+  if (existing === undefined) return writeKey('wx')
+  if (!existing) throw new Error(`${keyPath()} has no key in it; delete it or run: afield reset-key`)
+  return existing
 }
+
+/** A new server key in place of the old, for `afield reset-key`. */
+export const resetKey = () => writeKey('w')
 
 /** Request headers that sign in as this user, for the CLI commands. */
 export function keyHeaders() {
   const key = readKey()
-  return key ? { cookie: `${COOKIE}=${token(key)}` } : undefined
+  return key ? { cookie: `${COOKIE}=${key}` } : undefined
 }
 
 export class Auth {
   #key
-  #token
+  // The current pairing key. Kept in memory, so a restart voids it.
+  #pairing
 
   /** No key means no sign-in. */
   constructor(key) {
-    if (key === undefined) return
-    this.#key = normalize(key)
-    this.#token = token(key)
+    this.#key = key
   }
 
   get required() {
@@ -99,13 +91,22 @@ export class Auth {
       .map(part => part.trim())
       .find(part => part.startsWith(`${COOKIE}=`))
       ?.slice(COOKIE.length + 1)
-    return Boolean(value) && timingSafeEqual(digest(value), digest(this.#token))
+    return Boolean(value) && timingSafeEqual(digest(value), digest(this.#key))
+  }
+
+  /** A new pairing key, voiding the last. It signs in one browser, so what a
+   *  log or history keeps is a key already spent. */
+  pair() {
+    this.#pairing = typeable(10)
+    return this.#pairing
   }
 
   // Hashed before comparing so both sides are the same length, which is what
   // timingSafeEqual needs and what keeps the length of the real one quiet.
-  accepts(attempt) {
-    return timingSafeEqual(digest(normalize(attempt)), digest(this.#key))
+  redeem(attempt) {
+    if (this.#pairing === undefined || !timingSafeEqual(digest(normalize(attempt)), digest(normalize(this.#pairing)))) return false
+    this.#pairing = undefined
+    return true
   }
 
   // Strict: this cookie exists to open a shell, and no other site has any
@@ -113,12 +114,12 @@ export class Auth {
   // camera, or submitting the form, is not another site's request, so the
   // cookie set there still rides the redirect to the page.
   cookie({ secure }) {
-    return `${COOKIE}=${this.#token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${MAX_AGE}` +
+    return `${COOKIE}=${this.#key}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${MAX_AGE}` +
       (secure ? '; Secure' : '')
   }
 }
 
-export const loginPage = (refused = false) => `<!doctype html>
+export const loginPage = (refused = '') => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -142,12 +143,27 @@ export const loginPage = (refused = false) => `<!doctype html>
 </head>
 <body>
 <form method="post" action="/login">
-  ${refused ? '<p class="refused">That key is wrong.</p>' : ''}
-  <input name="key" placeholder="sign-in key" aria-label="sign-in key"
+  ${refused ? `<p class="refused">${refused}</p>` : ''}
+  <input name="code" placeholder="pairing key" aria-label="pairing key"
          autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" autofocus>
   <button type="submit">Sign in</button>
-  <p>afield printed the key, and a QR code that signs in, when it started.</p>
+  <p>afield serve prints a pairing key, and a QR code that signs in with it.</p>
 </form>
+<script>
+  // A link carries its pairing key after the #, which a browser never sends to
+  // a server or proxy, so the page posts it. A link opened in a tab already on
+  // this page only changes the #, so that counts too.
+  const post = () => {
+    const code = location.hash.slice(1)
+    if (!code) return
+    history.replaceState(null, '', location.pathname)
+    const form = document.querySelector('form')
+    form.elements.code.value = code
+    form.submit()
+  }
+  post()
+  addEventListener('hashchange', post)
+</script>
 </body>
 </html>
 `

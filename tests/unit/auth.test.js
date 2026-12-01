@@ -1,11 +1,11 @@
-// The key stands in front of a shell, so the interesting questions are what it
-// lets through, what it hands out, and who can read it.
+// The keys stand in front of a shell, so the interesting questions are what
+// they let through, what they hand out, and who can read them.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Auth, ensureKey, keyHeaders, keyPath, loginPage } from '../../server/auth.js'
+import { Auth, ensureKey, keyHeaders, keyPath, loginPage, resetKey } from '../../server/auth.js'
 
 const withCookie = value => ({ headers: { cookie: value } })
 
@@ -25,19 +25,18 @@ test('the cookie it hands out is admitted and nothing else is', () => {
   assert.ok(!auth.admits(withCookie('afield=guessed')))
 })
 
-test('dashes, spaces and capitals in a typed key don\'t count', () => {
-  const auth = new Auth('abcd-2345-wxyz')
-  assert.ok(auth.accepts('ABCD 2345 wxyz'))
-  assert.ok(auth.accepts('abcd2345wxyz'))
-  assert.ok(!auth.accepts('abcd-2345-wxy'))
-})
+test('a pairing key works once, typed loosely, and a new one voids the last', () => {
+  const auth = new Auth('k3y')
+  assert.ok(!auth.redeem('guessed'), 'before any pairing key')
+  const pairing = auth.pair()
+  assert.match(pairing, /^[2-9a-z]{4}-[2-9a-z]{4}-[2-9a-z]{2}$/)
+  assert.ok(!auth.redeem('guessed'))
+  assert.ok(auth.redeem(pairing.replaceAll('-', ' ').toUpperCase()))
+  assert.ok(!auth.redeem(pairing), 'used twice')
 
-test('a picked key with any characters signs in, and the cookie is not the key', () => {
-  const auth = new Auth('Tr0ub4dor; &3 é')
-  assert.ok(auth.accepts('tr0ub4dor;&3é'))
-  const value = auth.cookie({ secure: false }).split(';')[0].slice('afield='.length)
-  assert.match(value, /^[\w-]+$/, 'nothing a cookie cannot carry')
-  assert.ok(auth.admits(withCookie(`afield=${value}`)))
+  const replaced = auth.pair()
+  auth.pair()
+  assert.ok(!auth.redeem(replaced))
 })
 
 test('the cookie is scoped so no other site can cause it to be sent', () => {
@@ -56,12 +55,14 @@ test('the key is made once, readable only by this user, and is what the CLI send
   try {
     assert.equal(keyHeaders(), undefined)
     const key = ensureKey()
-    assert.match(key, /^[2-9a-z]{4}-[2-9a-z]{4}-[2-9a-z]{4}$/)
-    assert.doesNotMatch(key, /[ilou]/, 'nothing to misread')
+    assert.match(key, /^[\w-]{43}$/, '256 bits, nothing a cookie cannot carry')
     assert.equal(ensureKey(), key, 'a second serve reuses it')
     assert.equal((await stat(keyPath())).mode & 0o777, 0o600)
     assert.ok(new Auth(key).admits({ headers: keyHeaders() }))
-    await writeFile(keyPath(), ' - \n')
+    const cookie = keyHeaders()
+    assert.notEqual(resetKey(), key)
+    assert.ok(!new Auth(ensureKey()).admits({ headers: cookie }), 'reset signs the old cookie out')
+    await writeFile(keyPath(), ' \n')
     assert.throws(() => ensureKey(), /no key in it/)
   } finally {
     if (saved === undefined) delete process.env.XDG_CONFIG_HOME
@@ -71,7 +72,7 @@ test('the key is made once, readable only by this user, and is what the CLI send
 })
 
 test('the sign-in page carries no client bundle', () => {
-  assert.doesNotMatch(loginPage(), /<script/)
+  assert.doesNotMatch(loginPage(), /name="build"/)
   assert.match(loginPage(), /<form method="post" action="\/login">/, 'a typed key stays out of the address')
-  assert.match(loginPage(true), /That key is wrong/)
+  assert.match(loginPage('Nope.'), /<p class="refused">Nope.<\/p>/)
 })

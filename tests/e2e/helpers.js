@@ -100,6 +100,8 @@ export const test = base.extend({
     let current = await serve({ port: 0, signIn, scrollback, store })
     await use({
       url: `http://127.0.0.1:${current.port}`,
+      // Everything the server has printed, for the sign-in links in it.
+      output: () => current.output,
       restart: async () => {
         const exited = new Promise(resolve => current.proc.once('exit', resolve))
         current.proc.kill('SIGINT')
@@ -128,14 +130,16 @@ const serve = async ({ port, signIn, scrollback, store }) => {
         XDG_CONFIG_HOME: store.root,
       },
     })
-  const listening = await new Promise((resolve, reject) => {
+  const served = { proc, output: '' }
+  proc.stdout.on('data', d => { served.output += d })
+  served.port = await new Promise((resolve, reject) => {
     proc.stdout.on('data', d => {
       const found = String(d).match(/:(\d+)/)
       if (found) resolve(Number(found[1]))
     })
     proc.on('exit', code => reject(new Error(`server exited (${code}) before listening`)))
   })
-  return { proc, port: listening }
+  return served
 }
 
 export const screenText = page => page.locator('#screen').innerText()

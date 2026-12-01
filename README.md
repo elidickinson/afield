@@ -42,7 +42,7 @@ In another terminal run `npx afield attach` to access the pi session from the co
 
 ## Remote access & security
 
-Afield requires a sign-in key by default, but the app does not provide end-to-end encryption nor a public relay service. You should use it with Tailscale, Cloudflare Tunnel, VPN, or similar to secure access.
+Afield requires signing in by default, but the app does not provide end-to-end encryption nor a public relay service. You should use it with Tailscale, Cloudflare Tunnel, VPN, or similar to secure access.
 
 - **Just trying it out:** `afield serve --quick-tunnel` gives a temporary public URL, no account needed. The address will change with each restart.
 - **Public URL:** the app checks the Origin of client requests so the server needs to know the address of the HTTPS tunnel or proxy, `serve --hostname afield.example.com`
@@ -74,20 +74,18 @@ cloudflared tunnel run --url http://127.0.0.1:7681 afield
 afield serve --hostname pi.example.com
 ```
 
-The sign-in key protects the connection, but I strongly recommend adding **Cloudflare Access** on top - it's free and makes the entire server inaccessible if you aren't authorized.
+Signing in protects the connection, but I strongly recommend adding **Cloudflare Access** on top - it's free and makes the entire server inaccessible if you aren't authorized.
 
 Behind a proxy, pass the public DNS name you will use with `--hostname` or set it with `AFIELD_HOSTNAME`. Browser connections require this name to match. (`afield attach` and non-browser clients don't care about the hostname, and IP addresses or `localhost` should work from anywhere.)
 
 
-### The sign-in key
+### Signing in
 
-Each browser signs in once with a key. The key is created on first use and kept in `~/.config/afield/key`, or under `$XDG_CONFIG_HOME`. Run `afield set-key` to choose your own. Keys are NOT case sensitive and spaces/dashes are ignored. Signing in survives server restarts. Delete the file or set a new key and restart the server to sign every device out. `serve --no-sign-in` lets every connection in.
+Each browser signs in once with a **pairing key**. `serve` prints one with a QR code: scan it, or type the key into the sign-in page (capitals, spaces and dashes don't matter). A pairing key signs in one browser, and `serve` then prints the next.
 
-Be careful:
+Signed-in browsers stay signed in across server restarts. Their sign-in comes from a **server key** that is made on first use, kept in `~/.config/afield/key` (or under `$XDG_CONFIG_HOME`), and never shown. To sign every device out, run `afield reset-key` and restart the server. `serve --no-sign-in` lets every connection in.
 
-- **Plain HTTP:** with something like `--bind 0.0.0.0` the key can be read by anyone who can see your network traffic.
-- **Logs and history:** sign-in links can carry the key in their address, so a proxy may log it and browser history may keep it. Type the key into the sign-in page to avoid this.
-- **Guessing:** attempts are not limited, so a key you pick with `set-key` should be long.
+Be careful with plain HTTP: with something like `--bind 0.0.0.0`, anyone who can see your network traffic can read the pairing key and the sign-in cookie.
 
 ## Using afield
 

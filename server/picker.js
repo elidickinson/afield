@@ -104,7 +104,7 @@ export const fetchPlaces = async (url, { headers, params = {}, prefix = '', onNo
   }
   if (!res.ok) {
     console.error(res.status === 401
-      ? `${prefix}the server's sign-in key is not the one at ${keyPath()}`
+      ? `${prefix}the server's key is not the one at ${keyPath()}`
       : `${prefix}could not list sessions (HTTP ${res.status})`)
     return null
   }

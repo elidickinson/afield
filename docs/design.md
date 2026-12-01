@@ -42,5 +42,5 @@ flowchart TD
 
 ## Access
 
-- **Sign-in:** A cookie derived from the per-user key supports WebSockets, where the page cannot set an Authorization header and Safari does not send one. Sign-ins survive restarts; changing or deleting the key revokes them. `--no-sign-in` disables authentication.
+- **Sign-in:** A browser signs in with a one-time pairing key that `serve` prints (typed, or posted by the page from a link's `#`), and gets the per-user server key as its cookie. A cookie supports WebSockets, where the page cannot set an Authorization header and Safari does not send one. Sign-ins survive restarts; `afield reset-key` revokes them. `--no-sign-in` disables authentication.
 - **Origin checks:** Checking browser WebSocket origins prevents other sites from opening a local terminal. A public proxy hostname must be set with `--hostname` or `$AFIELD_HOSTNAME`. Requests without an Origin are allowed for non-browser clients such as `attach`.

@@ -25,20 +25,24 @@ export async function serve({ port, bind, hostname, quickTunnel, cap, theme, scr
   const local = bind === 'localhost' || bind === '::1' || bind.startsWith('127.')
 
   const printLinks = (name, port) => {
-    if (key) printSignIn(name, port)
+    if (key) printPairing(name, port)
     console.log('\nCtrl+C to shutdown server')
   }
-  const printSignIn = (name, port) => {
-    console.log(`sign-in key: ${key}`)
+  // The name and port of the last pairing key's links, for the next one.
+  let pairedAt
+  const printPairing = (name, port) => {
+    pairedAt = [name, port]
+    const pairing = supervisor.pair()
     // A wildcard address is not one a phone can open, so name the real ones.
     const bases = name ? [local ? `https://${name}` : `http://${name}:${port}`]
       : wildcard
         ? Object.values(networkInterfaces()).flat()
           .filter(net => net?.family === 'IPv4' && !net.internal).map(net => `http://${net.address}:${port}`)
         : [`http://${urlHost(bind)}:${port}`]
-    const links = bases.map(base => `${base}/login?key=${encodeURIComponent(key)}`)
+    const links = bases.map(base => `${base}/login#${pairing}`)
     if (links.length > 0 && (name || !local)) console.log(`\n${qr(links[0])}\n`)
     for (const link of links) console.log(`  ${link}`)
+    console.log(`pairing key: ${pairing} (signs in one browser)`)
   }
 
   let tunnel
@@ -80,6 +84,10 @@ export async function serve({ port, bind, hostname, quickTunnel, cap, theme, scr
           shutdown(1)
         },
       })
+    },
+    onPaired: () => {
+      console.log('\nA browser signed in. Next pairing key:')
+      printPairing(...pairedAt)
     },
     onExit: ({ exitCode }) => shutdown(exitCode ?? 0),
   })

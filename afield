@@ -3,15 +3,13 @@
 // every session in the foreground until it is stopped (Ctrl-C here ends all of
 // them at once); the other commands talk to a server that is already running.
 import { attach } from './server/attach.js'
-import { keyPath, saveKey } from './server/auth.js'
+import { keyPath, resetKey } from './server/auth.js'
 import { end, sessions, start } from './server/control.js'
 import { serve } from './server/serve.js'
-import { execFileSync } from 'node:child_process'
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { homedir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
 import { parseArgs } from 'node:util'
 
 const USAGE = `Usage: afield [command] [options] [-- program args...]
@@ -22,7 +20,7 @@ const USAGE = `Usage: afield [command] [options] [-- program args...]
   attach -       reattach to the last session attached from this machine
   new [--shell]  start a fresh pi or a terminal here, and attach to it
   end [NAME]     end a running session after confirmation (--yes skips it)
-  set-key        pick your own sign-in key instead of the one made for you
+  reset-key      make a new server key, which signs every device out
 
 Options
 
@@ -45,7 +43,7 @@ serve only
   --new-dir DIR    where the phone's "new session" starts (default: this
                    folder, or $AFIELD_NEW_DIR)
   --no-pi          offer only terminals, for a machine without pi
-  --no-sign-in     let every connection in without the sign-in key
+  --no-sign-in     let every connection in without a pairing key
 
 The program after -- is what pi sessions run, pi by default:
   afield serve -- pi --model MODEL
@@ -54,7 +52,7 @@ Loopback is the default, for this machine and for a tunnel or proxy running on i
 
 Sessions keep running when you look away; Ctrl-C in the terminal serving them ends every session at once. NAME matches a session's label, folder, path or ID, or is a row number from \`afield sessions\`.
 
-Every browser signs in once with a key, kept in ~/.config/afield/key and made on first use unless you pick one with set-key. serve prints it with a QR code that signs a phone in. Delete the file or set a new key, then restart serve, to sign every device out.
+Every browser signs in once with a pairing key that serve prints, typed or scanned from its QR code. Each pairing key signs in one browser, and serve then prints the next. Signed-in browsers stay signed in until reset-key replaces the server key in ~/.config/afield/key and serve restarts.
 
 Sockets are refused unless their Origin matches the address they connected to. Reaching the server by address needs nothing; by name needs --hostname.
 `
@@ -86,7 +84,7 @@ const COMMANDS = {
   attach: { options: where, names: 1 },
   new: { options: { ...where, shell: { type: 'boolean' } }, names: 0 },
   end: { options: { ...where, yes: { type: 'boolean' } }, names: 1 },
-  'set-key': { options: {}, names: 0 },
+  'reset-key': { options: {}, names: 0 },
 }
 
 // Everything after `--` belongs to the program, so a flag of its own (pi has
@@ -134,10 +132,9 @@ const whole = name => {
   return n
 }
 
-if (cmd === 'set-key') {
-  const key = await readHidden('New sign-in key (not shown): ')
-  if (!saveKey(key)) die('the key cannot be empty')
-  console.log(`Saved in ${keyPath()}. Restart serve to use it; that signs every device out.`)
+if (cmd === 'reset-key') {
+  resetKey()
+  console.log(`Made a new server key in ${keyPath()}. Restart serve to use it; that signs every device out.`)
 } else if (cmd === 'serve') {
   await serve(checkServe())
 } else {
@@ -188,7 +185,7 @@ function checkServe() {
   const quickTunnel = values['quick-tunnel']
   if (quickTunnel) {
     if (hostname) usageError('--quick-tunnel picks its own hostname; drop --hostname (or AFIELD_HOSTNAME)')
-    if (values['no-sign-in']) usageError('--quick-tunnel puts this on the internet, so it needs the sign-in key')
+    if (values['no-sign-in']) usageError('--quick-tunnel puts this on the internet, so it needs sign-in')
     if (!(bind === 'localhost' || bind === '::1' || bind.startsWith('127.'))) usageError('--quick-tunnel needs a loopback --bind')
   }
 
@@ -214,23 +211,4 @@ function runnable(path) {
     return false
   }
   return statSync(path).isFile()
-}
-
-/** One line from stdin, not echoed when it is a terminal. */
-async function readHidden(prompt) {
-  process.stdout.write(prompt)
-  const tty = process.stdin.isTTY
-  const echo = on => execFileSync('stty', [on ? 'echo' : '-echo'], { stdio: 'inherit' })
-  if (tty) {
-    echo(false)
-    // Ctrl-C would otherwise leave the terminal not echoing.
-    process.once('SIGINT', () => { echo(true); process.stdout.write('\n'); process.exit(130) })
-  }
-  try {
-    for await (const line of createInterface({ input: process.stdin })) return line
-    return ''
-  } finally {
-    if (tty) echo(true)
-    process.stdout.write('\n')
-  }
 }

@@ -50,9 +50,9 @@ const storeFor = async (t, entries) => {
   }
 }
 
-const start = async (t, { sessionDir, cap, command = fakePi, args = [], shell, noPi, pingMs, childReadyMs, cli, key, theme }) => {
+const start = async (t, { sessionDir, cap, command = fakePi, args = [], shell, noPi, pingMs, childReadyMs, cli, key, theme, onPaired }) => {
   const supervisor = createSupervisor({
-    port: 0, bind: '127.0.0.1', pi: noPi ? undefined : { command, args }, shell, sessionMain: cli, sessionDir, cap, pingMs, childReadyMs, key, theme,
+    port: 0, bind: '127.0.0.1', pi: noPi ? undefined : { command, args }, shell, sessionMain: cli, sessionDir, cap, pingMs, childReadyMs, key, theme, onPaired,
   })
   defer(t, () => supervisor.http.listening && supervisor.close())
   await new Promise(r => supervisor.http.on('listening', r))
@@ -666,14 +666,14 @@ test('a socket from another origin never reaches a session', async t => {
     'a hostile page got a terminal')
 })
 
-test('a key puts sign-in in front of the page, API, and socket', async t => {
+test('a key puts sign-in in front of the page, API, and socket, and a pairing key gets past it once', async t => {
   const store = await storeFor(t, [])
-  const { base, page } = await start(t, { sessionDir: store.sessionDir, key: 'k3y' })
-  const signIn = key => fetch(`${page}/login?key=${key}`, { redirect: 'manual' })
+  let paired = 0
+  const { supervisor, base, page } = await start(t, { sessionDir: store.sessionDir, key: 'k3y', onPaired: () => paired++ })
+  const signIn = code => fetch(`${page}/login`, { method: 'POST', redirect: 'manual', body: new URLSearchParams({ code }) })
   assert.doesNotMatch(await (await fetch(page)).text(), /name="build"/,
     'the terminal was served to someone who has not signed in')
   assert.equal(await handshake(base), 'refused')
-  assert.equal((await signIn('wrong')).status, 401)
   const api = [
     ['/places'],
     ['/terminal?process=nobody', { method: 'DELETE' }],
@@ -682,16 +682,29 @@ test('a key puts sign-in in front of the page, API, and socket', async t => {
   ]
   for (const [path, init] of api) assert.equal((await fetch(`${page}${path}`, init)).status, 401, path)
 
-  const granted = await signIn('k3y')
-  assert.equal(granted.status, 303)
-  const cookie = granted.headers.getSetCookie()[0].split(';')[0]
+  const keyInAddress = await fetch(`${page}/login?key=k3y`, { redirect: 'manual' })
+  assert.equal(keyInAddress.status, 200, 'the sign-in page, nothing more')
+  assert.deepEqual(keyInAddress.headers.getSetCookie(), [], 'the server key signs nothing in')
+  assert.equal((await signIn('k3y')).status, 401)
 
+  const pairing = supervisor.pair()
+  const granted = await signIn(pairing)
+  assert.equal(granted.status, 303)
+  assert.equal(paired, 1)
+  const cookie = granted.headers.getSetCookie()[0].split(';')[0]
   assert.match(await (await fetch(page, { headers: { cookie } })).text(), /name="build"/)
   assert.equal(await handshake(base, { headers: { cookie } }), 'opened')
+  assert.match(await (await fetch(`${page}/login`, { headers: { cookie } })).text(), /name="code"/,
+    'a signed-in browser opening a link still gets the page that spends it')
+
+  const again = await signIn(pairing)
+  assert.equal(again.status, 401)
+  assert.match(await again.text(), /wrong or was already used/)
+  assert.equal(paired, 1)
 })
 
 test('/login is a 404 when there is no key, and must not reach the compare', async t => {
   const store = await storeFor(t, [])
   const { page } = await start(t, { sessionDir: store.sessionDir })
-  assert.equal((await fetch(`${page}/login?key=x`)).status, 404)
+  assert.equal((await fetch(`${page}/login`)).status, 404)
 })

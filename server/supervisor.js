@@ -50,7 +50,7 @@ const connectChild = (socketPath, readyMs) => new Promise((resolveConn, rejectCo
   attempt()
 })
 
-export function createSupervisor({ port, bind, hostname, key, pi, shell, sessionMain, sessionDir = PI_SESSIONS, cap, theme = 'dark', scrollback = DEFAULT_SCROLLBACK, newDir, pingMs = 30_000, childReadyMs = CHILD_READY_MS, onListen, onExit }) {
+export function createSupervisor({ port, bind, hostname, key, pi, shell, sessionMain, sessionDir = PI_SESSIONS, cap, theme = 'dark', scrollback = DEFAULT_SCROLLBACK, newDir, pingMs = 30_000, childReadyMs = CHILD_READY_MS, onListen, onPaired, onExit }) {
   const auth = new Auth(key)
   // A fresh private directory for session sockets, removed by close(): they
   // must not land in the shared tmpdir under a guessable name, where any local
@@ -128,13 +128,17 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, session
     const url = new URL(req.url, 'http://internal')
     const path = url.pathname
 
-    // The QR code opens a link, so it has to be GET. The form posts, which keeps
-    // a typed key out of the address, browser history and proxy logs.
-    if (path === '/login' && (req.method === 'GET' || req.method === 'POST') && auth.required) {
-      const attempt = req.method === 'POST'
-        ? new URLSearchParams(await readBody(req, 4096).catch(() => '')).get('key')
-        : url.searchParams.get('key')
-      if (!attempt || !auth.accepts(attempt)) return void res.writeHead(401, loginHeaders).end(loginPage(true))
+    // A pairing key only ever arrives posted, so no address, history or log
+    // holds one unspent. The page is served signed in or not: a link's key
+    // after the # is spent by the page, which a signed-in browser opening it
+    // would otherwise skip.
+    if (path === '/login' && req.method === 'GET' && auth.required) return void res.writeHead(200, loginHeaders).end(loginPage())
+    if (path === '/login' && req.method === 'POST' && auth.required) {
+      const attempt = new URLSearchParams(await readBody(req, 4096).catch(() => '')).get('code')
+      if (!attempt || !auth.redeem(attempt)) {
+        return void res.writeHead(401, loginHeaders).end(loginPage('That pairing key is wrong or was already used.'))
+      }
+      onPaired?.()
       const secure = req.headers['x-forwarded-proto'] === 'https'
       return void res.writeHead(303, { location: '/', 'set-cookie': auth.cookie({ secure }) }).end()
     }
@@ -405,6 +409,8 @@ export function createSupervisor({ port, bind, hostname, key, pi, shell, session
   return {
     http,
     registry,
+    // A code for a new sign-in link, voiding the last one.
+    pair: () => auth.pair(),
     // For a name only known after listening: a quick tunnel's.
     setHostname(name) { hostname = name },
     async close() {

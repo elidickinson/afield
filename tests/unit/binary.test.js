@@ -4,7 +4,7 @@
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -109,11 +109,12 @@ test('serving on a port in use points at afield sessions', async () => {
   }
 })
 
-test('serve makes a key and prints it, with the link that signs in with it', async () => {
-  const { output } = await run(['serve', '--port', '0', '--', 'true'], { waitFor: /login\?key=\S+\n/ })
+test('serve makes a server key it never prints, and prints a pairing key with its link', async () => {
+  const { output } = await run(['serve', '--port', '0', '--', 'true'], { waitFor: /pairing key: .*\n/ })
   const key = (await readFile(join(config, 'afield', 'key'), 'utf8')).trim()
-  assert.match(output, new RegExp(`sign-in key: ${key}\n`))
-  assert.match(output, new RegExp(`http://127\\.0\\.0\\.1:\\d+/login\\?key=${key}\n`))
+  assert.ok(!output.includes(key), 'the server key was printed')
+  const [, pairing] = output.match(/pairing key: (\S+)/)
+  assert.match(output, new RegExp(`http://127\\.0\\.0\\.1:\\d+/login#${pairing}\n`))
 })
 
 test('--no-sign-in makes no key', async () => {
@@ -163,7 +164,7 @@ test('--quick-tunnel refuses what would conflict with it or leave it unsafe', as
   for (const [args, env, said] of [
     [['--hostname', 'pi.example.com'], {}, /drop --hostname/],
     [[], { AFIELD_HOSTNAME: 'pi.example.com' }, /drop --hostname/],
-    [['--no-sign-in'], {}, /needs the sign-in key/],
+    [['--no-sign-in'], {}, /needs sign-in/],
     [['--bind', '0.0.0.0'], {}, /loopback --bind/],
   ]) {
     const { code, output } = await run(['--quick-tunnel', ...args, '--', 'true'], { env })
@@ -172,14 +173,16 @@ test('--quick-tunnel refuses what would conflict with it or leave it unsafe', as
   }
 })
 
-test('set-key saves the key typed, readable only by this user, and refuses an empty one', async () => {
+test('reset-key replaces the server key, readable only by this user', async () => {
   const keys = await mkdtemp(join(tmpdir(), 'afield-bin-'))
   try {
     const key = join(keys, 'afield', 'key')
-    assert.match((await run(['set-key'], { env: { XDG_CONFIG_HOME: keys }, input: ' - \n' })).output, /cannot be empty/)
-    const { code } = await run(['set-key'], { env: { XDG_CONFIG_HOME: keys }, input: 'correct horse\n' })
+    await mkdir(join(keys, 'afield'))
+    await writeFile(key, 'old\n', { mode: 0o600 })
+    const { code, output } = await run(['reset-key'], { env: { XDG_CONFIG_HOME: keys } })
     assert.equal(code, 0)
-    assert.equal(await readFile(key, 'utf8'), 'correct horse\n')
+    assert.match(output, /signs every device out/)
+    assert.notEqual(await readFile(key, 'utf8'), 'old\n')
     assert.equal((await stat(key)).mode & 0o777, 0o600)
   } finally {
     await rm(keys, { recursive: true, force: true })
