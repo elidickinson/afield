@@ -27,7 +27,7 @@
   "license": "ISC",
   "type": "module",
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.1.0",
+    "@earendil-works/pi-coding-agent": "^1.7.0",
     "@playwright/test": "^1.62.1",
     "@types/node": "^26.6.5",
     "typescript": "^7.0.2"

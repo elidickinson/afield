@@ -19,8 +19,8 @@ Use the [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) codi
 ## Requirements
 
 - **Node 22+** on macOS or Linux.
-- **pi** Not strictly required. Run `serve --no-pi` to offer only shell terminals to clients.
-- **Trusted tunnel/VPN/network** No E2E encryption. You should set up Tailscale, Cloudflare Tunnel, etc. for use in production.
+- **Trusted tunnel/VPN/network** App does not have E2E encryption. Plan to use Tailscale, Cloudflare Tunnel, etc. in production.
+- **pi** is not strictly required. Run `serve --no-pi` to offer only shell terminals to clients.
 
 ## Getting started
 
@@ -47,7 +47,7 @@ Afield requires a sign-in key by default, but the app does not provide end-to-en
 - **Just trying it out:** `afield serve --quick-tunnel` gives a temporary public URL, no account needed. The address will change with each restart.
 - **Public URL:** the app checks the Origin of client requests so the server needs to know the address of the HTTPS tunnel or proxy, `serve --hostname afield.example.com`
 
-### Tailscale
+### Remote access option: Tailscale
 
 Install Tailscale on both devices. Bind the server to the tailnet address from `tailscale ip -4`, not to all interfaces:
 
@@ -57,7 +57,7 @@ afield serve --bind <tailnet-IP>
 
 Scan the printed QR code. With MagicDNS add `--hostname <machine-name>`; the QR code then uses that name.
 
-### Cloudflare tunnel
+### Remote access option: Cloudflare tunnel
 
 For a Cloudflare tunnel you need `cloudflared` and a zone (domain) set up on Cloudflare. Once:
 
@@ -74,9 +74,9 @@ cloudflared tunnel run --url http://127.0.0.1:7681 afield
 afield serve --hostname pi.example.com
 ```
 
-The sign-in key secures the connection, but I recommend adding Cloudflare Access to restrict access anyway - it's free and makes it considerably more secure.
+The sign-in key protects the connection, but I strongly recommend adding **Cloudflare Access** on top - it's free and makes the entire server inaccessible if you aren't authorized.
 
-Behind a proxy, pass the public name with `--hostname` or `AFIELD_HOSTNAME`. IP addresses and `localhost` always work, but the terminal won't connect under any other name. Only browser WebSocket handshakes are checked.
+Behind a proxy, pass the public DNS name you will use with `--hostname` or set it with `AFIELD_HOSTNAME`. Browser connections require this name to match. (`afield attach` and non-browser clients don't care about the hostname, and IP addresses or `localhost` should work from anywhere.)
 
 
 ### The sign-in key
@@ -129,23 +129,21 @@ Drag to scroll. Hold Backspace or an arrow to repeat. `⚡` means connecting or 
 
 ## Limitations
 
-- **No full-screen apps** using the alternate screen, including vim and Claude Code.
-- **Tested on iPhone Safari and desktop Chrome and Firefox.** Android seems to work but is not fully tested.
-- **Scrollback is 10,000 lines** (`--scrollback N` to change), kept across reconnects. 100k or more will cause problems on mobile devices.
-- **Viewers share one terminal size.** The narrowest viewer sets both rows and columns.
+- **No alternate screen app support** including vim and Claude Code.
+- **Primarily tested on iPhone Safari and desktop Chrome/Firefox.** Android seems to work OK though.
+- **Scrollback defaults to 10,000 lines** (`--scrollback N` to change), kept across reconnects. Exceeding 100k is likely to cause problems on mobile.
+- **Viewers share one terminal size.** The narrowest connected viewer sets the width for everyone watching.
 - **Stopping the server ends all sessions.** After a restart, an open page reopens the same conversation, minus any reply in progress.
 
 ## Known issues
 
-- **iPhone home-screen app: keyboard covers the terminal instead of shrinking it.** This can happen if the app goes to the background in the middle of a rotation. Rotate the phone again to fix it.
+- **iPhone home-screen app: keyboard occassionally covers the terminal instead of shrinking it.** This is appears to be [a Safari bug](https://bugs.webkit.org/show_bug.cgi?id=218983). Rotate the phone again to fix it.
 
 ## Optional pi footer extension
 
-**Elastic footer** replaces pi's footer with one that fits a phone-width terminal. As the screen narrows it drops the cache token counts first, then the token counts, etc. It applies wherever pi runs, not just in afield.
+**Elastic footer** replaces pi's footer with one that fits a phone-width terminal. As the screen narrows it drops the cache token counts first, then the token counts, etc. It applies wherever pi runs, not just in afield. If you have installed afield with npm, you can add the extension like `pi install "$(npm root -g)/afield/pi-extensions/elastic-footer.ts"`
 
-```sh
-pi install "$(npm root -g)/afield/pi-extensions/elastic-footer.ts"
-```
+(The other extension, `afield-session.ts`, does not need to be installed. It is loaded automatically to help afield track what session a pi instance has open.)
 
 ## Development
 

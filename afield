@@ -7,7 +7,7 @@ import { keyPath, saveKey } from './server/auth.js'
 import { end, sessions, start } from './server/control.js'
 import { serve } from './server/serve.js'
 import { execFileSync } from 'node:child_process'
-import { accessSync, constants, existsSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { homedir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
@@ -29,6 +29,7 @@ Options
   --bind ADDR    listen on, or find the server at, one address
                  (default 127.0.0.1, or $AFIELD_BIND)
   --port N       default 7681, or $AFIELD_PORT
+  --version      print the version
 
 serve only
 
@@ -102,7 +103,7 @@ let values, names
 try {
   ;({ values, positionals: names } = parseArgs({
     args: ours,
-    options: { ...COMMANDS[cmd].options, help: { type: 'boolean', short: 'h' } },
+    options: { ...COMMANDS[cmd].options, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean' } },
     allowPositionals: true,
   }))
 } catch (err) {
@@ -110,6 +111,10 @@ try {
   usageError(err.message)
 }
 if (values.help) { console.log(USAGE); process.exit(0) }
+if (values.version) {
+  console.log(JSON.parse(readFileSync(new URL('./package.json', import.meta.url))).version)
+  process.exit(0)
+}
 const allowed = COMMANDS[cmd].names
 if (names.length > allowed) {
   const extra = names[allowed]
